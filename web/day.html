@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>日結｜羽球館 POS</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<div class="wrap">
+  <header id="app-header"></header>
+  <main id="main"></main>
+</div>
+<script src="/assets/common.js"></script>
+<script>
+(async function () {
+  const { api, money, esc, run, toast, time, dateTime } = POS;
+  const COURTS = ['1', '2', '3', '4', '5', '6', 'A', 'B'];
+  const COIN = 50;   // 投幣機一次 50 元
+  const EXP = ['進貨', '活動', '娃娃機補貨', '耗材', '維修', '設備', '行政/其他'];   // 照館方每日結帳表
+  const EXP_METHODS = ['現金', '轉帳', 'LINE Pay', '其他'];
+  let v, fixOpen = false, me = await POS.header();
+  const can = POS.can;
+  const main = document.getElementById('main');
+
+  function render() {
+    const d = v.day, st = v.state, closed = !!d.closed_at;
+    if (!d.opened_at) {
+      main.innerHTML = `<div class="page-head"><div><p class="eyebrow">日結</p><h1>營業日 ${d.business_date} 還沒開帳</h1></div></div>
+        <section class="card"><p>先到 <a href="/cash.html">開帳</a> 清點備用金，營業結束再回來日結。</p></section>`;
+      return;
+    }
+    const edit = !closed && can('CLOSE_DAY') ? '' : 'disabled';
+    const expDis = !closed && can('CHECKOUT') ? '' : 'disabled';
+    const range = v.range.from ? `${dateTime(v.range.from)} ～ ${v.range.to ? dateTime(v.range.to) : '現在'}` : '';
+    main.innerHTML = `
+    <div class="page-head"><div><p class="eyebrow">日結 · 營業日以開帳到日結為一輪，過午夜仍算開帳那天</p>
+      <h1>營業日 ${d.business_date}</h1><p class="muted">${range}　開帳：${esc(d.opened_by)} ${time(d.opened_at)}
+        ${closed ? `　<b style="color:var(--warn)">已日結（${esc(d.closed_by)} ${time(d.closed_at)}）</b>` : '　尚未日結'}</p></div></div>
+    ${!can('CLOSE_DAY') ? '<p class="notice banner">你的帳號可以記支出，但不能填日結和鎖定。</p>' : ''}
+    <div class="cols">
+      <section class="card stack"><h2>開店零用金</h2>
+        <p>開帳清點 <b class="num">${money(d.float)}</b>　<a href="/cash.html">查看開帳 →</a></p>
+        <h2>支出</h2>
+        <p class="small muted">只有付款方式是「現金」的支出會從應有現金扣掉。</p>
+        <div class="tablewrap"><table><thead><tr><th>類別</th><th class="r">金額</th><th>付款</th><th>備註</th><th>登記人</th></tr></thead><tbody>
+          ${v.expenses.map(e => `<tr><td>${esc(e.category)}</td><td class="r num">${money(e.amount)}</td><td>${esc(e.method || '現金')}</td><td>${esc(e.note)}</td><td>${esc(e.staff_name)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">還沒有支出。</td></tr>'}
+        </tbody></table></div>
+        <div class="row"><select id="expCat" aria-label="支出類別" ${expDis}>${EXP.map(x => `<option>${x}</option>`).join('')}</select>
+          <select id="expMethod" aria-label="付款方式" ${expDis}>${EXP_METHODS.map(x => `<option>${x}</option>`).join('')}</select>
+          <input id="expAmt" inputmode="numeric" size="6" placeholder="金額" aria-label="支出金額" ${expDis}>
+          <input id="expNote" size="12" placeholder="備註" aria-label="支出備註" ${expDis}>
+          <button type="button" data-exp ${expDis}>記一筆支出</button></div>
+      </section>
+      <section class="card"><h2>投幣機（電燈、冷氣）</h2>
+        <p class="small muted">填<b>投幣次數</b>，一次 50 元，旁邊會顯示金額。投幣機和娃娃機的錢不進櫃台抽屜：算使用營收，但不算實際收款與應有現金。</p>
+        <div class="row" style="margin-bottom:8px"><label for="machine_taken_by">收走的人</label><input id="machine_taken_by" data-field="machine_taken_by" size="10" value="${esc(d.machine_taken_by)}" ${edit}></div>
+        <div class="coin" style="grid-template-columns:auto 1fr 1fr auto"><span></span><span class="small muted">電燈（次）</span><span class="small muted">冷氣（次）</span><span class="small muted r">金額</span>
+        ${COURTS.map(c => `<span>${c} 號場</span><input data-coin="${c}" data-k="light" inputmode="numeric" value="${d.coin[c].light}" aria-label="${c} 號場電燈次數" ${edit}><input data-coin="${c}" data-k="ac" inputmode="numeric" value="${d.coin[c].ac}" aria-label="${c} 號場冷氣次數" ${edit}><span class="num r small" data-coinamt="${c}">${money(((+d.coin[c].light || 0) + (+d.coin[c].ac || 0)) * COIN)}</span>`).join('')}
+        <span class="em">合計</span><span></span><span></span><span class="num r em" id="coinTotal">${money(v.summary.coin)}</span></div>
+      </section>
+      <section class="card"><h2>其他收入與存銀行</h2>
+        <div class="kv">
+          <span>暢打（刷條碼，自動）</span><span class="num">${money(v.summary.event)}</span>
+          <label for="other">活動／其他收入（手填，不含暢打）</label><input id="other" data-field="other" inputmode="numeric" size="8" value="${d.other}" ${edit}>
+          <label for="other_note">活動備註</label><input id="other_note" data-field="other_note" size="12" value="${esc(d.other_note)}" ${edit}>
+          <label for="claw">娃娃機收零錢</label><input id="claw" data-field="claw" inputmode="numeric" size="8" value="${d.claw}" ${edit}>
+          <label for="bank">今日存銀行</label><input id="bank" data-field="bank" inputmode="numeric" size="8" value="${d.bank}" ${edit}>
+        </div><p class="small muted" style="margin-top:8px">存銀行是把抽屜現金搬去銀行，不是支出。</p>
+      </section>
+      <section class="card"><h2>日結點鈔</h2>
+        <p class="small muted">整天只在這裡點一次鈔。</p>
+        <div id="denoms"></div>
+      </section>
+      <section class="card span2"><h2>收款摘要</h2><div id="sum"></div></section>
+      <section class="card span2"><h2>每日結帳摘要</h2><p class="small muted">Google Sheet「POS日結」照館方每日結帳表的欄位寫：代收併進商品，停車、手動、組合折抵的總額寫在備註。</p>
+        <div class="tablewrap" id="rowTable"></div>
+        <div class="row" style="margin-top:10px">
+          <label class="small muted" for="note">備註 <input id="note" data-field="note" size="24" value="${esc(d.note)}" ${edit}></label>
+          ${closed ? (fixOpen ? (can('REOPEN_DAY')
+              ? `<input id="reason" size="16" placeholder="更正原因" aria-label="更正原因"><button type="button" class="danger" data-reopen>確認更正並解鎖</button><button type="button" data-fixno>不要</button>`
+              : `<span class="small" style="color:var(--warn)">你沒有日結更正權限</span><button type="button" data-fixno>好</button>`)
+            : `<button type="button" class="danger" data-fix>更正（解鎖）</button>`)
+          : `<button type="button" class="primary" data-close ${can('CLOSE_DAY') ? '' : 'disabled'}>日結（鎖定這個營業日）</button>`}
+        </div>
+        <p class="small muted" style="margin-top:8px">日結後會自動備份資料庫${me.backup && me.backup.at ? `（上次：${esc(me.backup.at)}${me.backup.error ? `，<span style="color:var(--warn)">${esc(me.backup.error)}</span>` : ''}）` : ''}。</p>
+      </section>
+    </div>`;
+    POS.denomEditor(document.getElementById('denoms'), d.denoms, null, { disabled: !!edit });
+    renderSum();
+  }
+
+  function renderSum() {
+    const s = v.summary, d = v.day, ok = s.reconcile === s.actual;
+    const ct = document.getElementById('coinTotal'); if (ct) ct.textContent = money(s.coin);
+    document.getElementById('sum').innerHTML = `<div class="kv">
+      <span>開店零用金（開帳清點）</span><span class="v">${money(d.float)}</span>
+      <span>今日現金收款（進抽屜，含手填活動收入、停車代收）</span><span class="v">${money(s.cash_in)}</span>
+      <span>今日非現金收款（轉帳、TWQR、LINE Pay）</span><span class="v">${money(s.noncash_tx)}</span>
+      <span class="em">實際收款（現金＋非現金，照館方表）</span><span class="v em">${money(s.actual)}</span>
+      <span>其中停車費代收（月底繳停車場）</span><span class="v">${money(s.parking)}</span>
+      <span>其中穿線師傅代收</span><span class="v">${money(s.stringer)}</span>
+      <span>投幣機＋娃娃機（不進抽屜、不算實際收款${d.machine_taken_by ? '，' + esc(d.machine_taken_by) + ' 收走' : ''}）</span><span class="v">${money(s.machine)}</span>
+      <span>存銀行</span><span class="v">${money(-s.bank)}</span>
+      <span>現金支出${s.cash_expenses !== s.expenses ? `（另有非現金支出 ${money(s.expenses - s.cash_expenses)}）` : ''}</span><span class="v">${money(-s.cash_expenses)}</span>
+      <span class="em">應有現金</span><span class="v em">${money(s.expected)}</span>
+      <span>實點現金</span><span class="v">${money(s.counted)}</span>
+      <span class="em">現金差額</span><span class="v em" style="color:${s.diff === 0 ? 'var(--ok)' : 'var(--warn)'}">${money(s.diff)}</span></div>
+      <p class="small" style="margin:10px 0 0;color:${ok ? 'var(--ok)' : 'var(--warn)'}">對帳檢查：使用營收 ${money(s.usage)} − 方案使用 ${money(s.plan_use)} − 投幣機娃娃機 ${money(s.machine)} ＋ 方案預收 ${money(s.plan)} ＋ 代收 ${money(s.agency)} ＋ 師傅代收 ${money(s.stringer)} ＋ 停車代收 ${money(s.parking)} ＝ ${money(s.reconcile)}，${ok ? '等於' : '不等於'}實際收款 ${money(s.actual)}${ok ? ' ✓' : '，請檢查'}</p>`;
+    const cols = [['場租一般', s.court_general], ['方案使用', s.plan_use], ['投幣機', s.coin], ['飲料食品', s.drink], ['商品', s.goods], ['活動其他（含暢打）', s.other_total], ['娃娃機', s.claw],
+      ['議價折抵', -s.manual], ['改價折讓', -s.override_discount], ['組合折扣', -(s.bundle || 0)], ['使用營收', s.usage], ['方案預收', s.plan], ['代收', s.agency],
+      ['停車代收', s.parking], ['師傅代收', s.stringer], ['支出', s.expenses], ['實際收款', s.actual], ['存銀行', s.bank], ['現金差額', s.diff]];
+    document.getElementById('rowTable').innerHTML = `<table><thead><tr>${cols.map(c => `<th class="r">${c[0]}</th>`).join('')}</tr></thead><tbody><tr>${cols.map(c => `<td class="r num">${money(c[1])}</td>`).join('')}</tr></tbody></table>`;
+  }
+
+  async function load() { v = await api('/api/day'); render(); }
+  async function update(body) { const r = await run(() => api('/api/day/update', body)); if (r) { v = r; renderSum(); } }
+
+  main.addEventListener('input', e => {   // 投幣機：一邊打次數一邊看金額
+    const t = e.target; if (!t.dataset.coin) return;
+    const c = t.dataset.coin, n = k => parseInt(main.querySelector(`input[data-coin="${c}"][data-k="${k}"]`).value, 10) || 0;
+    main.querySelector(`[data-coinamt="${c}"]`).textContent = money((n('light') + n('ac')) * COIN);
+  });
+  main.addEventListener('change', e => {
+    const t = e.target, n = parseInt(t.value, 10) || 0;
+    if (t.dataset.field) update({ [t.dataset.field]: ['note', 'other_note', 'machine_taken_by'].includes(t.dataset.field) ? t.value : n });
+    else if (t.dataset.coin) update({ coin: { [t.dataset.coin]: { [t.dataset.k]: n } } });
+    else if (t.dataset.d) update({ denoms: { [t.dataset.d]: n } });
+  });
+  main.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b || b.disabled) return;
+    const d = b.dataset;
+    if (d.step && d.d) { const input = main.querySelector(`input[data-d="${d.d}"]`); setTimeout(() => update({ denoms: { [d.d]: parseInt(input.value, 10) || 0 } }), 0); }
+    else if ('exp' in d) run(async () => {
+      v = await api('/api/day/expense', { category: document.getElementById('expCat').value, amount: parseInt(document.getElementById('expAmt').value, 10) || 0, note: document.getElementById('expNote').value, method: document.getElementById('expMethod').value });
+      render(); toast('已記一筆支出'); });
+    else if ('close' in d) run(async () => {
+      if (!confirm(`確定要日結 ${v.day.business_date}？鎖定後就不能再收款，要改得由有權限的人更正解鎖。`)) return;
+      v = await api('/api/day/close', {}); me = await POS.header({ noTutorial: true }); render();
+      const bk = v.backup; toast(bk && bk.error ? `已日結；${bk.error}` : '已日結鎖定，資料庫已備份', !!(bk && bk.error));
+    });
+    else if ('fix' in d) { fixOpen = true; render(); }
+    else if ('fixno' in d) { fixOpen = false; render(); }
+    else if ('reopen' in d) run(async () => { v = await api('/api/day/reopen', { reason: document.getElementById('reason').value }); fixOpen = false; me = await POS.header({ noTutorial: true }); render(); toast('已解鎖，可以更正'); });
+  });
+  await load();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>設定｜羽球館 POS</title>
+<link rel="stylesheet" href="/assets/app.css">
+<style>
+  .toc{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
+  .toc a{text-decoration:none;border:1px solid var(--line);background:var(--surface);border-radius:6px;padding:6px 10px;font-weight:700;font-size:13px}
+  section.card{scroll-margin-top:110px}
+  .pick-list{max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:6px;background:#fff;display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:2px 10px}
+  .pick-list label{display:flex;gap:6px;align-items:center;font-size:14px;color:var(--ink);min-height:30px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header id="app-header"></header>
+  <main>
+    <div class="page-head"><div><p class="eyebrow green">設定</p><h1>系統設定</h1></div></div>
+    <nav class="toc" id="toc" aria-label="設定分類"></nav>
+    <div class="stack" id="main"></div>
+  </main>
+</div>
+<script src="/assets/common.js"></script>
+<script>
+(async function () {
+  const { api, money, esc, run, toast, CATS } = POS;
+  const DOW = ['日', '一', '二', '三', '四', '五', '六'];
+  let me = await POS.header({ noDrawerPrompt: true });
+  const can = POS.can;
+  let cat, staff = [], perms, settings, editing = null, prodFilter = { cat: '', q: '', off: false }, staffOff = false, promoPick = new Set(), promoQ = '';
+  const main = document.getElementById('main');
+
+  const sections = [
+    ['products', '商品與匯入', 'MANAGE_PRODUCTS'], ['promos', '期間折扣', 'MANAGE_PROMOTIONS'], ['bundles', '組合優惠', 'MANAGE_PROMOTIONS'], ['staff', '人員', 'MANAGE_USERS'],
+    ['perms', '角色權限', 'MANAGE_USERS'], ['biz', '營業設定', 'MANAGE_SETTINGS'], ['sound', '提示音', 'MANAGE_SETTINGS'],
+    ['backup', '備份', 'MANAGE_SETTINGS'], ['sheet', 'Google Sheet', 'MANAGE_SETTINGS'], ['clock', '模擬時間', 'MANAGE_SETTINGS'],
+    ['update', '系統更新', 'MANAGE_SETTINGS', true],
+  ].filter(s => can(s[2]) && (!s[3] || ['老闆', '開發者'].includes(me.staff.role)));
+  let upd = null;
+
+  function dowText(d) { if (!d) return '每天'; const s = d.join(','); return s === '1,2,3,4,5' ? '平日' : s === '0,6' ? '假日（六日）' : '週' + d.map(x => DOW[x]).join('、'); }
+
+  function productsSection() {
+    const q = prodFilter.q.trim().toLowerCase();
+    const offCount = cat.products.filter(p => !p.active).length;
+    const list = cat.products.filter(p => (prodFilter.off || p.active) && (!prodFilter.cat || p.category === prodFilter.cat) && (!q || p.name.toLowerCase().includes(q) || p.barcode.includes(q)));
+    return `<section class="card" id="products"><h2>商品與匯入</h2>
+      <div class="row"><select id="pfCat" aria-label="分類篩選"><option value="">全部分類</option>${Object.entries(CATS).map(([k, v]) => `<option value="${k}" ${prodFilter.cat === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+        <input id="pfQ" value="${esc(prodFilter.q)}" placeholder="搜尋品名或條碼" aria-label="搜尋商品"><label class="row" style="color:var(--ink)"><input type="checkbox" id="pfOff" ${prodFilter.off ? 'checked' : ''}>顯示已停售（${offCount}）</label>
+        <a href="/barcodes.html" target="_blank">列印場租與停車條碼卡 →</a></div>
+      <div class="tablewrap" style="margin-top:8px;max-height:420px;overflow:auto"><table><thead><tr><th>條碼</th><th>名稱</th><th>分類</th><th class="r">售價</th><th>狀態</th><th></th></tr></thead><tbody>
+      ${list.map(p => `<tr><td class="num">${esc(p.barcode)}</td><td>${esc(p.name)}</td><td>${CATS[p.category]}</td>
+        <td class="r num">${editing === p.id ? `<input id="newPrice" size="6" inputmode="numeric" value="${p.price}" aria-label="新售價">` : money(p.price)}</td>
+        <td>${p.active ? '販售中' : '<b>停售</b>'}</td>
+        <td>${editing === p.id ? `<button type="button" class="primary small" data-saveprice="${p.id}">存</button> <button type="button" class="small" data-canceledit>不要</button>`
+          : `<button type="button" class="small" data-edit="${p.id}">改售價</button> <button type="button" class="small" data-toggle="${p.id}" data-active="${p.active ? 0 : 1}">${p.active ? '停售' : '恢復'}</button>${p.used ? '' : ` <button type="button" class="small danger" data-delprod="${p.id}" title="沒有用過的商品才能刪除">刪除</button>`}`}</td></tr>`).join('')}
+      </tbody></table></div>
+      <p class="small muted" style="margin-top:6px">用過的商品（交易、期間折扣、組合優惠裡出現過）只能停售，舊帳才查得到；從沒用過的（例如建錯的）可以刪除。</p>
+      <h3 style="margin-top:14px">新增商品</h3>
+      <div class="form"><label>條碼（可直接用掃描槍掃）<input id="pBarcode" autocomplete="off"></label><label>名稱<input id="pName"></label>
+        <label>分類<select id="pCat">${Object.entries(CATS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+        <label>售價<input id="pPrice" inputmode="numeric"></label><button type="button" class="primary" data-addproduct>新增</button></div>
+      <h3 style="margin-top:16px">整批匯入（CSV 或 Excel）</h3>
+      <p class="small muted">四欄：<code>條碼,名稱,分類,售價</code>；分類寫 飲料食品／商品／場租／方案／代收。可以上傳 Excel（.xlsx，讀第一個工作表）或 CSV，也可以直接從 Excel 複製貼上。條碼已存在就更新名稱和售價。先「檢查」，沒有錯誤才能匯入。</p>
+      <p class="small"><a href="/assets/import-sample.xlsx" download="商品匯入範例.xlsx">下載範例 Excel</a>　照範例格式填好再上傳；第一列表頭會自動略過，條碼欄已設成文字格式。</p>
+      <div class="row"><label class="field">選檔案（.xlsx 或 .csv）<input type="file" id="impFile" accept=".xlsx,.csv,.txt"></label></div>
+      <textarea id="impText" rows="5" placeholder="4710000000001,運動襪,商品,120" style="margin-top:8px"></textarea>
+      <div class="row" style="margin-top:8px"><button type="button" data-imp-check>檢查</button><button type="button" class="primary" data-imp-apply>匯入</button></div>
+      <div id="impResult" style="margin-top:8px"></div>
+      <p class="small muted" style="margin-top:8px">停車費條碼 <span class="num">${esc(cat.parking_code)}</span>（每小時 ${money(cat.parking_rate)}）是系統保留碼，不能當商品條碼。</p></section>`;
+  }
+
+  function promosSection() {
+    const rows = cat.promotions.map(p => `<tr><td>${esc(p.name)}</td><td>${esc(p.target)}</td>
+      <td class="r num">${p.kind === 'PERCENT' ? `${p.percent / 10} 折` : money(p.price)}</td>
+      <td class="num">${p.date_from} ～ ${p.date_to}</td><td>${dowText(p.dows)}${p.time_start ? ` ${p.time_start}–${p.time_end}` : ''}</td>
+      <td>${p.status}${p.active_now ? ' <span class="chip green">現在生效</span>' : ''}</td>
+      <td>${p.status !== '已結束' ? `<button type="button" class="small danger" data-endpromo="${p.id}">提前結束</button>` : ''}</td></tr>`).join('');
+    const q = promoQ.trim().toLowerCase();
+    const sellable = cat.products.filter(p => ['drink', 'goods', 'court'].includes(p.category) && p.active && (!q || p.name.toLowerCase().includes(q) || promoPick.has(p.id)));
+    return `<section class="card" id="promos"><h2>期間折扣</h2>
+      <p class="small muted">像超商的「週末特價」：設好生效日、截止日（當天也算）、星期、時段，期間內刷到就自動變便宜。同一品項碰到多個折扣不疊加，取最便宜的；手動改價優先。方案、代收不打折。已開始的折扣不能改內容，只能提前結束再新增。</p>
+      <div class="tablewrap"><table><thead><tr><th>名稱</th><th>套用</th><th class="r">特價／折數</th><th>期間</th><th>星期與時段</th><th>狀態</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="7" class="muted">沒有折扣。</td></tr>'}</tbody></table></div>
+      <h3 style="margin-top:14px">新增期間折扣</h3>
+      <div class="form">
+        <label>名稱<input id="prName" placeholder="例：週末飲料 9 折"></label>
+        <label>折扣方式<select id="prKind"><option value="PRICE">特價 X 元</option><option value="PERCENT">打 N 折</option></select></label>
+        <label id="prPriceWrap">特價（元）<input id="prPrice" inputmode="numeric"></label>
+        <label id="prPctWrap" hidden>打幾折（8 = 8 折、85 = 85 折）<input id="prPct" inputmode="decimal"></label>
+        <label>套用到<select id="prScope"><option value="PRODUCTS">指定商品（可多選）</option><option value="CATEGORY">整個分類</option></select></label>
+        <label id="prCatWrap" hidden>分類<select id="prCat"><option value="drink">飲料食品</option><option value="goods">商品</option><option value="court">場租</option></select></label>
+        <label>生效日<input id="prFrom" type="date"></label><label>截止日（當天也算）<input id="prTo" type="date"></label>
+        <label>時段開始（可空白）<input id="prStart" type="time"></label><label>時段結束<input id="prEnd" type="time"></label></div>
+      <div class="field" style="margin-top:10px">星期（都不勾 = 每天）<div class="row">${DOW.map((d, i) => `<label class="row" style="color:var(--ink)"><input type="checkbox" data-dow="${i}">週${d}</label>`).join('')}
+        <button type="button" class="small" data-dowset="1,2,3,4,5">平日</button><button type="button" class="small" data-dowset="0,6">假日</button><button type="button" class="small" data-dowset="">每天</button></div></div>
+      <div id="prProducts" style="margin-top:10px"><label class="field"><span id="prCount">選商品（已選 ${promoPick.size} 個）</span><input id="prQ" value="${esc(promoQ)}" placeholder="搜尋品名"></label>
+        <div class="pick-list">${sellable.map(p => `<label><input type="checkbox" data-pp="${p.id}" ${promoPick.has(p.id) ? 'checked' : ''}>${esc(p.name)} <span class="muted num">${p.price}</span></label>`).join('')}</div></div>
+      <div class="row" style="margin-top:10px"><button type="button" class="primary" data-addpromo>新增折扣</button></div></section>`;
+  }
+
+  // ---------- 組合優惠 ----------
+  const newSlot = () => ({ scope: 'PRODUCTS', category: 'goods', qty: 1, pick: new Set(), q: '' });
+  let bf = null;
+  function resetBundleForm() {
+    bf = { name: '', kind: 'SET_PERCENT', percent: '8', price: '', date_from: '', date_to: '', dows: new Set(), time_start: '', time_end: '', slots: [newSlot(), newSlot()] };
+  }
+  resetBundleForm();
+  const BKIND = {
+    SET_PERCENT: ['整組打 N 折', '例：Victor 衣服＋球拍＋球袋一起買打 8 折'],
+    SET_PRICE: ['整組固定價', '例：任選兩瓶飲料 50 元（一格，飲料分類 ×2）'],
+    PAIR: ['同價位兩件：買一送一／第二件 N 折', '只在同一格裡、同價位（含同品項）的兩件配對，第二件打折；折數填 0 = 送一件'],
+  };
+
+  function slotHtml(sl, i) {
+    const q = sl.q.trim().toLowerCase();
+    const sellable = cat.products.filter(p => ['drink', 'goods', 'court'].includes(p.category) && p.active && (!q || p.name.toLowerCase().includes(q) || sl.pick.has(p.id)));
+    const pair = bf.kind === 'PAIR';
+    return `<div class="card" style="margin-top:10px;padding:10px 12px;background:var(--surface-2)">
+      <div class="row"><b>${pair ? '商品範圍' : `第 ${i + 1} 格`}</b>
+        <select data-bs="scope" data-si="${i}" aria-label="第 ${i + 1} 格範圍"><option value="PRODUCTS" ${sl.scope === 'PRODUCTS' ? 'selected' : ''}>指定商品（可多選）</option><option value="CATEGORY" ${sl.scope === 'CATEGORY' ? 'selected' : ''}>整個分類任選</option></select>
+        ${sl.scope === 'CATEGORY' ? `<select data-bs="category" data-si="${i}" aria-label="分類">${[['drink', '飲料食品'], ['goods', '商品'], ['court', '場租']].map(([k, v]) => `<option value="${k}" ${sl.category === k ? 'selected' : ''}>${v}</option>`).join('')}</select>` : ''}
+        ${pair ? '' : `<label class="row" style="color:var(--ink)">要幾件<input data-bs="qty" data-si="${i}" size="3" inputmode="numeric" value="${sl.qty}"></label>`}
+        ${!pair && bf.slots.length > 1 ? `<button type="button" class="small danger" data-bdelslot="${i}">刪除這格</button>` : ''}</div>
+      ${sl.scope === 'PRODUCTS' ? `<label class="field" style="margin-top:6px">已選 ${sl.pick.size} 個<input data-bs="q" data-si="${i}" value="${esc(sl.q)}" placeholder="搜尋品名"></label>
+        <div class="pick-list">${sellable.map(p => `<label><input type="checkbox" data-bpick="${p.id}" data-si="${i}" ${sl.pick.has(p.id) ? 'checked' : ''}>${esc(p.name)} <span class="muted num">${p.price}</span></label>`).join('')}</div>` : ''}</div>`;
+  }
+
+  function bundlesSection() {
+    const rows = (cat.bundles || []).map(b => `<tr><td>${esc(b.name)}</td><td>${esc(b.kind_label)}</td><td>${esc(b.desc)}</td>
+      <td class="num">${b.date_from} ～ ${b.date_to}</td><td>${dowText(b.dows)}${b.time_start ? ` ${b.time_start}–${b.time_end}` : ''}</td>
+      <td>${b.status}${b.active_now ? ' <span class="chip green">現在生效</span>' : ''}</td>
+      <td>${b.status !== '已結束' ? `<button type="button" class="small danger" data-endbundle="${b.id}">提前結束</button>` : ''}</td></tr>`).join('');
+    const pair = bf.kind === 'PAIR';
+    return `<section class="card" id="bundles"><h2>組合優惠</h2>
+      <p class="small muted">湊齊指定的商品就自動折扣。帳上品項照原價記，折扣另列「折扣（組合名稱）」，並分攤回被折的品項，日結各分類是折完的淨額。
+        同一件商品碰到期間折扣和組合，<b>誰比較便宜就套誰</b>，不疊加；手動改價的品項不參加組合；方案、代收不參加。已開始的組合不能改，只能提前結束再新增。</p>
+      <div class="tablewrap"><table><thead><tr><th>名稱</th><th>方式</th><th>內容</th><th>期間</th><th>星期與時段</th><th>狀態</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="7" class="muted">還沒有組合優惠。</td></tr>'}</tbody></table></div>
+      <h3 style="margin-top:14px">新增組合優惠</h3>
+      <div class="form">
+        <label>名稱（會印在明細與發票）<input data-bf="name" value="${esc(bf.name)}" placeholder="例：Victor 三件組 8 折"></label>
+        <label>優惠方式<select data-bf="kind">${Object.entries(BKIND).map(([k, v]) => `<option value="${k}" ${bf.kind === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
+        ${bf.kind === 'SET_PRICE' ? `<label>整組價格（元）<input data-bf="price" inputmode="numeric" value="${esc(bf.price)}"></label>`
+          : `<label>${pair ? '第二件打幾折（0 = 免費）' : '整組打幾折（8 = 8 折）'}<input data-bf="percent" inputmode="decimal" value="${esc(bf.percent)}"></label>`}
+        <label>生效日<input data-bf="date_from" type="date" value="${esc(bf.date_from)}"></label><label>截止日（當天也算）<input data-bf="date_to" type="date" value="${esc(bf.date_to)}"></label>
+        <label>時段開始（可空白）<input data-bf="time_start" type="time" value="${esc(bf.time_start)}"></label><label>時段結束<input data-bf="time_end" type="time" value="${esc(bf.time_end)}"></label></div>
+      <p class="small muted" style="margin-top:6px">${BKIND[bf.kind][1]}</p>
+      <div class="field" style="margin-top:6px">星期（都不勾 = 每天）<div class="row">${DOW.map((d, i) => `<label class="row" style="color:var(--ink)"><input type="checkbox" data-bdow="${i}" ${bf.dows.has(i) ? 'checked' : ''}>週${d}</label>`).join('')}</div></div>
+      ${(pair ? bf.slots.slice(0, 1) : bf.slots).map(slotHtml).join('')}
+      <div class="row" style="margin-top:10px">${!pair && bf.slots.length < 3 ? '<button type="button" data-baddslot>＋ 再加一格</button>' : ''}
+        <button type="button" class="primary" data-addbundle>新增組合</button></div></section>`;
+  }
+
+  function rerenderBundles(focusSel) {
+    const el = document.getElementById('bundles'); if (!el) return;
+    el.outerHTML = bundlesSection();
+    if (focusSel) { const f = document.querySelector(focusSel); if (f) { f.focus(); if (f.setSelectionRange && f.type !== 'date' && f.type !== 'time') f.setSelectionRange(f.value.length, f.value.length); } }
+  }
+
+  function staffSection() {
+    const admin = ['老闆', '開發者'].includes(me.staff.role);
+    const roles = admin ? ['老闆', '開發者', '店長', '店員', '工讀生'] : ['店長', '店員', '工讀生'];
+    const offCount = staff.filter(s => !s.active).length;
+    return `<section class="card" id="staff"><h2>人員</h2>
+      <label class="row" style="color:var(--ink)"><input type="checkbox" id="stOff" ${staffOff ? 'checked' : ''}>顯示已停用（${offCount}）</label>
+      <div class="tablewrap" style="margin-top:6px"><table><thead><tr><th>名稱</th><th>角色</th><th>狀態</th><th>重設 PIN</th></tr></thead><tbody>
+      ${staff.filter(s => staffOff || s.active).map(s => { const locked = !admin && ['老闆', '開發者'].includes(s.role);
+        return `<tr><td>${esc(s.name)}${s.id === me.staff.id ? ' <span class="chip gray">我</span>' : ''}</td>
+        <td><select data-role="${s.id}" ${locked ? 'disabled' : ''} aria-label="${esc(s.name)} 角色">${(locked ? [s.role] : roles).map(r => `<option ${r === s.role ? 'selected' : ''}>${r}</option>`).join('')}</select></td>
+        <td>${s.active ? '使用中' : '<b>已停用</b>'} ${s.id !== me.staff.id && !locked ? `<button type="button" class="small" data-active="${s.id}" data-to="${s.active ? 0 : 1}">${s.active ? '停用' : '恢復'}</button>${s.used ? '' : ` <button type="button" class="small danger" data-delstaff="${s.id}" title="沒有任何紀錄的人員才能刪除">刪除</button>`}` : ''}</td>
+        <td>${locked ? '' : `<input type="password" inputmode="numeric" size="8" placeholder="新 PIN" data-pin="${s.id}" aria-label="${esc(s.name)} 新 PIN"> <button type="button" class="small" data-setpin="${s.id}">重設</button>`}</td></tr>`; }).join('')}
+      </tbody></table></div>
+      <h3 style="margin-top:14px">新增人員</h3>
+      <div class="form"><label>名稱<input id="sName"></label><label>角色<select id="sRole">${roles.map(r => `<option ${r === '工讀生' ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
+        <label>PIN（4–8 位數字）<input id="sPin" type="password" inputmode="numeric"></label><button type="button" class="primary" data-addstaff>新增人員</button></div>
+      <p class="small muted" style="margin-top:8px">老闆、開發者的權限固定全開；開發者的操作在紀錄裡會另外標示。停用或重設 PIN 會讓那個人立刻被登出。有結帳、開帳、日結或操作紀錄的人只能停用；從沒用過的帳號可以刪除。</p></section>`;
+  }
+
+  function permsSection() {
+    return `<section class="card" id="perms"><h2>角色權限</h2>
+      <p class="small muted">勾選每個角色能做什麼。老闆、開發者固定全開，不能取消，避免把自己鎖在外面。所有動作在伺服器端都會再檢查一次權限。</p>
+      <div class="tablewrap"><table class="perm-table"><thead><tr><th>功能</th>${perms.admin_roles.map(r => `<th>${r}</th>`).join('')}${perms.roles.map(r => `<th>${r}</th>`).join('')}</tr></thead><tbody>
+      ${perms.permissions.map(p => `<tr><td>${esc(p.label)}</td>${perms.admin_roles.map(() => '<td>✓</td>').join('')}
+        ${perms.roles.map(r => (perms.fixed || []).includes(p.key)
+          ? `<td title="固定，不能勾選">${perms.matrix[r].includes(p.key) ? '✓' : '—'}</td>`
+          : `<td><input type="checkbox" data-perm="${p.key}" data-prole="${r}" ${perms.matrix[r].includes(p.key) ? 'checked' : ''} aria-label="${r} ${esc(p.label)}"></td>`).join('')}</tr>`).join('')}
+      </tbody></table></div>
+      <p class="small muted" style="margin-top:6px">「人員與權限」固定：只有老闆、開發者、店長能新增人員、改角色、停用、重設 PIN；店長不能動老闆、開發者的帳號。</p>
+      <div class="row" style="margin-top:10px"><button type="button" class="primary" data-saveperms>儲存權限</button></div></section>`;
+  }
+
+  function bizSection() {
+    return `<section class="card" id="biz"><h2>營業設定</h2>
+      <div class="form">
+        <label>最晚換日時間（忘記日結的防呆）<input id="cutoff" type="time" value="${esc(settings.day_cutoff)}"></label>
+        <button type="button" class="primary" data-savebiz>儲存</button></div>
+      <p class="small muted" style="margin-top:8px">營業日以「開帳到日結」為一輪：過了午夜仍算開帳那天。營業日到了隔天換日時間還沒日結，系統會擋下結帳並提醒先日結。換人顧櫃台只要登出、登入。
+        發票資訊（載具、統編、捐贈）記在交易上，補開發票看得到；正式電子發票等館方申請完成再接。</p></section>`;
+  }
+
+  function soundSection() {
+    return `<section class="card" id="sound"><h2>掃碼提示音</h2>
+      <div class="row"><label class="field" style="min-width:240px">音量 <span id="volText">${settings.scan_volume}</span>
+        <input type="range" id="vol" min="0" max="100" step="5" value="${settings.scan_volume}"></label>
+        <button type="button" data-try="ok">試聽：成功</button><button type="button" data-try="dup">試聽：重複</button><button type="button" data-try="error">試聽：錯誤</button>
+        <button type="button" class="primary" data-savevol>儲存音量</button></div>
+      <p class="small muted" style="margin-top:8px">用的是一般收銀機常見的嗶聲（成功短嗶、重複兩聲、錯誤低音雙響）。想換成網路上下載的音效，把檔案改名成 ok.wav、dup.wav、error.wav 放進 <code>web\\sounds\\</code> 覆蓋即可。</p></section>`;
+  }
+
+  function backupSection() {
+    const b = settings.backup || {};
+    return `<section class="card" id="backup"><h2>資料庫備份</h2>
+      <p>${b.at ? `上次備份：${esc(b.at)}（${esc(b.reason || '')}）<br><span class="small num">${esc(b.file || '')}</span>${b.copied_to ? `<br><span class="small">已複製到 ${esc(b.copied_to)}</span>` : ''}` : '還沒有備份過。'}
+        ${b.error ? `<br><span style="color:var(--warn)">${esc(b.error)}</span>` : ''}</p>
+      <div class="form"><label>本機備份保留天數<input id="keepDays" type="number" min="1" max="3650" value="${settings.backup_keep_days}"></label>
+        <label style="grid-column:span 2">額外備份資料夾（隨身碟或 Google 雲端硬碟同步資料夾，可空白）<input id="bkDir" value="${esc(settings.backup_dir)}" placeholder="例：E:\\POS備份 或 G:\\我的雲端硬碟\\POS備份"></label>
+        <button type="button" class="primary" data-savebk>儲存</button><button type="button" data-backupnow>立即備份</button></div>
+      <p class="small muted" style="margin-top:8px">每次日結後自動備份一份到本機 backups 資料夾，再複製到額外資料夾；資料夾不在（隨身碟沒插）只會提醒，不影響營業。</p></section>`;
+  }
+
+  function sheetSection() {
+    const sync = me.sync;
+    return `<section class="card stack" id="sheet"><h2>Google Sheet 即時回寫</h2>
+      <p>${sync.configured ? `目前寫入：<a href="${esc(sync.sheet_url)}" target="_blank" rel="noopener">${esc(sync.sheet_url)}</a>` : '<b>還沒設定 Google Sheet</b>，交易先存在本機資料庫，設定好後會自動補送。'}</p>
+      <p class="small">已送出 ${sync.sent} 筆、待送 ${sync.pending} 筆${sync.unsupported ? `、<span style="color:var(--warn)">${sync.unsupported} 筆因 Apps Script 是舊版而擱著（重新部署新版 Code.gs 後按「立刻重送」）</span>` : ''}${sync.last_error ? `；最近錯誤：<span style="color:var(--warn)">${esc(sync.last_error)}</span>` : ''}
+        <button type="button" class="small" data-retry>立刻重送</button></p>
+      <div class="form">
+        <label>Google Sheet 網址<input id="sheetUrl" placeholder="https://docs.google.com/spreadsheets/d/…"></label>
+        <label>Apps Script 網址${sync.endpoint_set ? '（已設定，留空沿用）' : ''}<input id="endpoint" placeholder="https://script.google.com/macros/s/…/exec"></label>
+        <label>金鑰${sync.configured ? '（已設定，留空沿用）' : ''}<input id="token" type="password" autocomplete="off"></label>
+        <button type="button" class="primary" data-sheet>測試連線並切換</button></div>
+      ${sync.configured ? `<h3>館方格式月報表</h3>
+      <p class="small muted">在這份 Sheet 建好「月總表」和「1日～31日」，版面照館方每日結帳表，數字由公式從 POS 分頁自動帶入（日結後才有）。
+        要看別的月份，直接改月總表的 B2；固定品項可以在「報表品項」分頁調整後再按一次。</p>
+      <div class="row"><input id="reportMonth" type="month" value="${new Date().toISOString().slice(0, 7)}" aria-label="報表月份">
+        <button type="button" data-report>建立／更新月報表</button></div>` : ''}
+      <p class="small muted">換表時要先測試成功才會切換，舊表不會被刪改；切換後會把這個營業日的交易重送到新表。設定步驟看 <a href="/sheet-guide.html" target="_blank" rel="noopener">Google Sheet 設定教學（開新分頁）</a>。</p></section>`;
+  }
+
+  function clockSection() {
+    return `<section class="card" id="clock"><h2>模擬時間（Demo 用）</h2>
+      <p class="small muted">用來示範時段特價、跨午夜營業或隔天。正式使用前請關閉，改回實際時間。</p>
+      <div class="row"><input id="clockAt" type="datetime-local" value="${esc(me.clock_override)}" aria-label="模擬時間">
+        <button type="button" data-clock>套用</button><button type="button" data-clockoff>關閉（用實際時間）</button></div></section>`;
+  }
+
+  function updateSection() {
+    const u = upd || {};
+    const last = u.last_update;
+    const status = u.available
+      ? `<p class="notice gold"><b>有新版本 ${esc(u.latest)}</b>（目前 ${esc(u.current)}）</p>
+         ${u.notes ? `<div class="small" style="white-space:pre-wrap;border:1px solid var(--line);border-radius:6px;padding:8px;background:#fff;max-height:220px;overflow:auto">${esc(u.notes)}</div>` : ''}`
+      : `<p>目前版本 <b class="num">${esc(u.current || '')}</b>${u.latest && !u.error ? '，已經是最新' : ''}</p>`;
+    return `<section class="card stack" id="update"><h2>系統更新</h2>
+      ${status}
+      <p class="small muted">上次檢查：${u.checked_at ? esc(u.checked_at) : '還沒檢查'}${u.error ? `；<span style="color:var(--warn)">${esc(u.error)}</span>` : ''}
+        ${last ? `<br>上次${esc(last.kind || '更新')}：${esc(last.from)} → ${esc(last.to)}（${esc(last.at)}，${esc(last.by)}）` : ''}</p>
+      ${u.dev_folder ? '<p class="notice">這台是開發用的程式資料夾，只能檢查，不能在這裡更新（請用 git pull）。</p>' : ''}
+      <div class="row">
+        <button type="button" data-updcheck>檢查更新</button>
+        ${u.available && !u.dev_folder ? `<button type="button" class="primary" data-updapply>更新到 ${esc(u.latest)}</button>` : ''}
+        ${u.rollback && !u.dev_folder ? `<button type="button" data-updrollback>還原上一版（${esc(u.rollback)}）</button>` : ''}
+      </div>
+      <p class="small muted">開著 POS 時每 6 小時自動檢查一次，有新版會在頁首提醒老闆和開發者；要按「更新」才會換。更新前會自動備份資料庫和目前的程式，只換程式，營業資料不會動；更新約 10 秒，期間不能結帳。</p>
+      <details${u.token_set ? '' : ' open'}><summary class="small"><b>更新來源設定</b>${u.token_set ? '（金鑰已設定）' : '（還沒設定金鑰）'}</summary>
+        <div class="form" style="margin-top:8px">
+          <label>GitHub repo<input id="updRepo" value="${esc(u.repo || '')}" placeholder="帳號/名稱"></label>
+          <label>金鑰${u.token_set ? '（已設定，留空沿用）' : ''}<input id="updToken" type="password" autocomplete="off" placeholder="github_pat_…"></label>
+          <button type="button" class="primary" data-updsave>儲存並檢查</button></div>
+        <p class="small muted">金鑰請用 GitHub 的 fine-grained token：只勾這個 repo，權限只給 Contents「Read-only」。也可以不在這裡輸入，改在程式資料夾的 <code>.env</code> 寫 <code>POS_UPDATE_TOKEN=金鑰</code>，或用記事本貼到 <code>${esc(u.token_file || '')}</code>${u.token_from_file ? '（目前用的是檔案裡的金鑰）' : ''}。金鑰只存在這台電腦。</p>
+      </details></section>`;
+  }
+
+  async function waitRestart(oldPid, target) {
+    toast('更新完成，正在重新啟動…');
+    main.querySelectorAll('button').forEach(x => { x.disabled = true; });
+    for (let i = 0; i < 60; i++) {
+      await new Promise(r => setTimeout(r, 1000));
+      try {
+        const h = await fetch('/api/health', { cache: 'no-store' }).then(r => r.json());
+        if (h.pid !== oldPid && h.status === 'ready') { location.reload(); return; }
+      } catch (e) { /* 重新啟動中 */ }
+    }
+    toast(`等太久還沒重新啟動，請用系統匣「重新啟動服務」或雙擊 start-pos.cmd（目標版本 ${target}）`, true);
+  }
+
+  async function updAction(path, ask) {
+    if (ask && !confirm(ask)) return;
+    const h = await fetch('/api/health', { cache: 'no-store' }).then(r => r.json());
+    const r = await api(path, {});
+    await waitRestart(h.pid, r.to);
+  }
+
+  const builders = { products: productsSection, promos: promosSection, bundles: bundlesSection, staff: staffSection, perms: permsSection, biz: bizSection,
+                     sound: soundSection, backup: backupSection, sheet: sheetSection, clock: clockSection, update: updateSection };
+
+  function render() {
+    const y = window.scrollY;
+    document.getElementById('toc').innerHTML = sections.map(([id, label]) => `<a href="#${id}">${label}</a>`).join('');
+    main.innerHTML = sections.map(([id]) => builders[id]()).join('') || '<p class="notice">你的帳號沒有任何設定權限。</p>';
+    syncPromoForm();
+    window.scrollTo(0, y);
+  }
+
+  function syncPromoForm() {
+    const kind = document.getElementById('prKind'); if (!kind) return;
+    const scope = document.getElementById('prScope');
+    document.getElementById('prPriceWrap').hidden = kind.value !== 'PRICE';
+    document.getElementById('prPctWrap').hidden = kind.value !== 'PERCENT';
+    document.getElementById('prCatWrap').hidden = scope.value !== 'CATEGORY';
+    document.getElementById('prProducts').hidden = scope.value !== 'PRODUCTS';
+  }
+
+  async function load() {
+    const jobs = [api('/api/catalog').then(r => { cat = r; })];
+    if (can('MANAGE_USERS')) jobs.push(api('/api/staff/all').then(r => { staff = r.staff; }), api('/api/permissions').then(r => { perms = r; }));
+    if (can('MANAGE_SETTINGS')) jobs.push(api('/api/settings').then(r => { settings = r; }));
+    if (sections.some(s => s[0] === 'update')) jobs.push(api('/api/update').then(r => { upd = r; }));
+    await Promise.all(jobs);
+    me = await POS.header({ noDrawerPrompt: true, noTutorial: true });
+    render();
+  }
+  const val = id => document.getElementById(id).value;
+  const int = id => { const n = parseInt(val(id), 10); return Number.isNaN(n) ? -1 : n; };
+
+  async function readFile(file) {
+    if (/\.xlsx$/i.test(file.name)) {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+      const r = await api('/api/products/import-xlsx', { data: btoa(bin), apply: false });
+      return r.text;
+    }
+    return await file.text();
+  }
+
+  function keepFocus(id) { const el = document.getElementById(id); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }
+
+  main.addEventListener('input', e => {
+    const t = e.target;
+    if (t.id === 'pfQ') { prodFilter.q = t.value; render(); keepFocus('pfQ'); }
+    else if (t.id === 'prQ') {
+      promoQ = t.value;
+      const keep = ['prName', 'prKind', 'prPrice', 'prPct', 'prScope', 'prCat', 'prFrom', 'prTo', 'prStart', 'prEnd'].map(id => [id, val(id)]);
+      const dows = [...document.querySelectorAll('[data-dow]:checked')].map(x => x.dataset.dow);
+      render();
+      keep.forEach(([id, v]) => { document.getElementById(id).value = v; });
+      document.querySelectorAll('[data-dow]').forEach(x => { x.checked = dows.includes(x.dataset.dow); });
+      syncPromoForm(); keepFocus('prQ');
+    }
+    else if (t.id === 'vol') document.getElementById('volText').textContent = t.value;
+    else if (t.dataset.bf && t.tagName === 'INPUT' && t.type !== 'date' && t.type !== 'time') bf[t.dataset.bf] = t.value;
+    else if (t.dataset.bs === 'q') { bf.slots[+t.dataset.si].q = t.value; rerenderBundles(`[data-bs="q"][data-si="${t.dataset.si}"]`); }
+    else if (t.dataset.bs === 'qty') bf.slots[+t.dataset.si].qty = t.value;
+  });
+  main.addEventListener('change', e => {
+    const t = e.target;
+    if (t.id === 'pfCat') { prodFilter.cat = t.value; render(); }
+    else if (t.id === 'pfOff') { prodFilter.off = t.checked; render(); }
+    else if (t.id === 'stOff') { staffOff = t.checked; render(); }
+    else if (t.id === 'prKind' || t.id === 'prScope') syncPromoForm();
+    else if (t.dataset.pp) { const id = +t.dataset.pp; if (t.checked) promoPick.add(id); else promoPick.delete(id); document.getElementById('prCount').textContent = `選商品（已選 ${promoPick.size} 個）`; }
+    else if (t.dataset.role) run(async () => { ({ staff } = await api('/api/staff/update', { id: +t.dataset.role, role: t.value })); toast('已改角色'); return true; }).then(() => render());
+    else if (t.dataset.bf) { bf[t.dataset.bf] = t.value; if (t.dataset.bf === 'kind') { if (t.value === 'PAIR') bf.percent = '0'; rerenderBundles(); } }
+    else if (t.dataset.bs === 'scope' || t.dataset.bs === 'category') { bf.slots[+t.dataset.si][t.dataset.bs] = t.value; rerenderBundles(); }
+    else if (t.dataset.bpick) { const sl = bf.slots[+t.dataset.si]; const id = +t.dataset.bpick; if (t.checked) sl.pick.add(id); else sl.pick.delete(id); rerenderBundles(); }
+    else if (t.dataset.bdow) { const i = +t.dataset.bdow; if (t.checked) bf.dows.add(i); else bf.dows.delete(i); }
+    else if (t.id === 'impFile' && t.files[0]) run(async () => { document.getElementById('impText').value = await readFile(t.files[0]); toast('已讀入檔案，請按「檢查」'); });
+  });
+  main.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b || b.disabled) return;
+    const d = b.dataset;
+    if (d.edit) { editing = +d.edit; render(); }
+    else if ('canceledit' in d) { editing = null; render(); }
+    else if (d.saveprice) run(async () => { cat = await api('/api/products/update', { id: +d.saveprice, price: int('newPrice') }); editing = null; render(); toast('已改售價，已記錄'); });
+    else if (d.toggle) run(async () => { cat = await api('/api/products/update', { id: +d.toggle, active: d.active === '1' }); render(); });
+    else if (d.delprod) { const p = cat.products.find(x => x.id === +d.delprod); if (p && confirm(`確定刪除商品「${p.name}」（條碼 ${p.barcode}）？刪除後不能復原。`)) run(async () => { cat = await api('/api/products/delete', { id: p.id }); render(); toast('已刪除商品'); }); }
+    else if ('addproduct' in d) run(async () => { cat = await api('/api/products', { barcode: val('pBarcode'), name: val('pName'), category: val('pCat'), price: int('pPrice') }); render(); toast('已新增商品'); });
+    else if ('impCheck' in d || 'impApply' in d) run(async () => {
+      const r = await api('/api/products/import', { text: val('impText'), apply: 'impApply' in d });
+      const box = document.getElementById('impResult');
+      if (r.errors.length) { box.innerHTML = `<p class="msg">有 ${r.errors.length} 個問題，整批沒有匯入：<br>${r.errors.map(esc).join('<br>')}</p>`; return; }
+      if (r.applied) { cat = await api('/api/catalog'); render(); toast(`已匯入：新增 ${r.new}、更新 ${r.update}`); return; }
+      box.innerHTML = `<p class="okbox">檢查通過：會新增 ${r.new} 個、更新 ${r.update} 個。按「匯入」執行。</p>`;
+    });
+    else if ('dowset' in d) { const set = d.dowset ? d.dowset.split(',') : []; document.querySelectorAll('[data-dow]').forEach(x => { x.checked = set.includes(x.dataset.dow); }); }
+    else if ('addpromo' in d) run(async () => {
+      const dows = [...document.querySelectorAll('[data-dow]:checked')].map(x => +x.dataset.dow);
+      cat = await api('/api/promotions', { name: val('prName'), kind: val('prKind'), price: int('prPrice'), percent: val('prPct'), scope: val('prScope'), category: val('prCat'),
+        product_ids: [...promoPick], date_from: val('prFrom'), date_to: val('prTo'), dows: dows.length ? dows : null, time_start: val('prStart') || null, time_end: val('prEnd') || null });
+      promoPick = new Set(); promoQ = ''; render(); toast('已新增折扣'); });
+    else if ('baddslot' in d) { bf.slots.push(newSlot()); rerenderBundles(); }
+    else if (d.bdelslot) { bf.slots.splice(+d.bdelslot, 1); rerenderBundles(); }
+    else if ('addbundle' in d) run(async () => {
+      const slots = (bf.kind === 'PAIR' ? bf.slots.slice(0, 1) : bf.slots).map(sl => ({ scope: sl.scope, category: sl.category, qty: parseInt(sl.qty, 10) || 0, product_ids: [...sl.pick] }));
+      const n = v => (String(v).trim() === '' ? null : parseInt(v, 10));
+      cat = await api('/api/bundles', { name: bf.name, kind: bf.kind, percent: bf.percent, price: n(bf.price) ?? -1,
+        date_from: bf.date_from, date_to: bf.date_to, dows: bf.dows.size ? [...bf.dows] : null, time_start: bf.time_start || null, time_end: bf.time_end || null, slots });
+      resetBundleForm(); render(); toast('已新增組合優惠'); });
+    else if (d.endbundle) run(async () => { cat = await api('/api/bundles/end', { id: +d.endbundle }); render(); toast('已提前結束'); });
+    else if (d.endpromo) run(async () => { cat = await api('/api/promotions/end', { id: +d.endpromo }); render(); toast('已提前結束'); });
+    else if (d.active) run(async () => { ({ staff } = await api('/api/staff/update', { id: +d.active, active: d.to === '1' })); render(); toast(d.to === '1' ? '已恢復' : '已停用'); });
+    else if (d.delstaff) { const x = staff.find(y => y.id === +d.delstaff); if (x && confirm(`確定刪除人員「${x.name}」（${x.role}）？刪除後不能復原。`)) run(async () => { ({ staff } = await api('/api/staff/delete', { id: x.id })); render(); toast('已刪除人員'); }); }
+    else if (d.setpin) run(async () => { ({ staff } = await api('/api/staff/update', { id: +d.setpin, pin: document.querySelector(`[data-pin="${d.setpin}"]`).value })); render(); toast('已重設 PIN'); });
+    else if ('addstaff' in d) run(async () => { ({ staff } = await api('/api/staff', { name: val('sName'), role: val('sRole'), pin: val('sPin') })); render(); toast('已新增人員'); });
+    else if ('saveperms' in d) run(async () => {
+      const matrix = Object.fromEntries(perms.roles.map(r => [r, [...document.querySelectorAll(`[data-prole="${r}"]:checked`)].map(x => x.dataset.perm)]));
+      perms = await api('/api/permissions', { matrix }); render(); toast('已儲存權限'); });
+    else if ('savebiz' in d) run(async () => {
+      settings = await api('/api/settings', { day_cutoff: val('cutoff') });
+      me = await POS.header({ noDrawerPrompt: true, noTutorial: true }); render(); toast('已儲存營業設定'); });
+    else if (d.try) { if (POS.me) POS.me.scan_volume = int('vol'); POS.sound(d.try); }
+    else if ('savevol' in d) run(async () => { settings = await api('/api/settings', { scan_volume: int('vol') }); me = await POS.header({ noDrawerPrompt: true, noTutorial: true }); render(); toast('已儲存音量'); });
+    else if ('savebk' in d) run(async () => { settings = await api('/api/settings', { backup_keep_days: int('keepDays'), backup_dir: val('bkDir') }); render(); toast('已儲存備份設定'); });
+    else if ('backupnow' in d) run(async () => { const r = await api('/api/backup', {}); settings = await api('/api/settings'); render(); toast(r.backup.error || '已備份', !!r.backup.error); });
+    else if ('clock' in d) run(async () => { await api('/api/settings/clock', { value: val('clockAt') }); await load(); toast('已套用模擬時間'); });
+    else if ('clockoff' in d) run(async () => { await api('/api/settings/clock', { value: '' }); await load(); toast('已改回實際時間'); });
+    else if ('updcheck' in d) run(async () => { b.disabled = true; b.textContent = '檢查中…'; try { upd = await api('/api/update/check', {}); toast(upd.error || (upd.available ? `有新版本 ${upd.latest}` : '已經是最新版'), !!upd.error); } finally { render(); } });
+    else if ('updsave' in d) run(async () => { upd = await api('/api/update/config', { repo: val('updRepo'), token: val('updToken') }); upd = await api('/api/update/check', {}); render(); toast(upd.error || '已儲存，連線正常', !!upd.error); });
+    else if ('updapply' in d) run(async () => {
+      b.disabled = true; b.textContent = '下載與更新中…';
+      try { await updAction('/api/update/apply', `確定更新到 ${upd.latest}？\n\n會先備份資料庫和目前的程式，再重新啟動 POS（約 10 秒，期間不能結帳）。`); }
+      finally { b.disabled = false; b.textContent = `更新到 ${upd.latest}`; }
+    });
+    else if ('updrollback' in d) run(async () => updAction('/api/update/rollback', `確定還原成上一版 ${upd.rollback}？\n\n資料庫不會還原（新增的欄位留著不影響舊版），會重新啟動 POS。`));
+    else if ('retry' in d) run(async () => { await api('/api/sync/retry', {}); setTimeout(load, 2500); toast('已要求重送'); });
+    else if ('report' in d) run(async () => {
+      b.disabled = true; b.textContent = '建立中（約 1 分鐘）…';
+      try { const r = await api('/api/sheet/report', { month: val('reportMonth') }); toast(`已建立 ${r.month} 月報表，並重送 ${r.days} 天的日結`); }
+      finally { b.disabled = false; b.textContent = '建立／更新月報表'; }
+    });
+    else if ('sheet' in d) run(async () => {
+      b.disabled = true; b.textContent = '測試中…';
+      try { const r = await api('/api/settings/sheet', { sheet_url: val('sheetUrl'), endpoint: val('endpoint'), token: val('token') }); toast(`已切換到「${r.title}」`); }
+      finally { await load(); }
+    });
+  });
+  await load();
+  if (location.hash) document.querySelector(location.hash)?.scrollIntoView();
+})();
+</script>
+</body>
+</html>

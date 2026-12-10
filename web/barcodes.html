@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>條碼卡｜羽球館 POS</title>
+<link rel="stylesheet" href="/assets/app.css">
+<style>
+  .sheet{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+  .bigcard{border:2px solid var(--ink);border-radius:8px;padding:14px;text-align:center;background:#fff;break-inside:avoid}
+  .bigcard svg{width:100%;max-width:380px;height:auto}
+  .bigcard h2{font-size:20px;margin:0 0 4px}
+  .bigcard .price{font-family:var(--font-num);font-size:22px;font-weight:800}
+  .bigcard.parking{border-style:dashed}
+  @media print{ .sheet{gap:10px} .bigcard{border-width:1.5px} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header id="app-header" class="no-print"></header>
+  <main>
+    <div class="page-head no-print"><div><p class="eyebrow green">條碼卡</p><h1>場租、暢打與停車費條碼</h1>
+      <p class="muted">印出來放櫃台，店員判斷時段後刷對應的條碼。改費率不會換條碼，卡片不用重印；價格以系統設定為準。</p></div>
+      <button type="button" class="primary" onclick="window.print()">列印</button></div>
+    <div class="sheet" id="sheet"></div>
+  </main>
+</div>
+<script src="/assets/common.js"></script>
+<script>
+(async function () {
+  const { api, money, esc } = POS;
+  await POS.header({ noTutorial: true, noDrawerPrompt: true });
+  const cat = await api('/api/catalog');
+  const courts = cat.products.filter(p => (p.category === 'court' || p.category === 'event') && p.active);
+  document.getElementById('sheet').innerHTML = courts.map(p => `<div class="bigcard"><h2>${esc(p.name)}</h2>${POS.ean13svg(p.barcode)}
+      <div class="price">${money(p.price)}</div></div>`).join('') +
+    `<div class="bigcard parking"><h2>停車費（每小時，代收）</h2>${POS.ean13svg(cat.parking_code)}<div class="price">+${money(cat.parking_rate)}</div>
+      <p class="small">刷一次折 1 小時，幾小時就改數量</p></div>`;
+})();
+</script>
+</body>
+</html>

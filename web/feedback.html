@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>問題回報｜羽球館 POS</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<div class="wrap">
+  <header id="app-header"></header>
+  <main>
+    <div class="page-head"><div><p class="eyebrow green">問題回報</p><h1>遇到問題或有建議</h1>
+      <p class="muted">寫下來會存在這台電腦，並同步到 Google Sheet 的「POS問題回報」分頁，管理員就看得到。</p></div></div>
+    <div class="cols">
+      <section class="card stack" id="form"></section>
+      <section class="card"><h2>最近的回報</h2><div class="tablewrap" id="list"></div></section>
+    </div>
+  </main>
+</div>
+<script src="/assets/common.js"></script>
+<script>
+(async function () {
+  const { api, esc, run, toast } = POS;
+  await POS.header();
+  let data = await api('/api/feedback');
+  const SYNC = { PENDING: ['待同步', 'gray'], SENT: ['已同步到 Sheet', 'green'], UNSUPPORTED: ['Sheet 程式是舊版', 'red'] };
+
+  document.getElementById('form').innerHTML = `<h2>寫一則回報</h2>
+    <label class="field">類型<select id="cat">${data.categories.map(c => `<option>${esc(c)}</option>`).join('')}</select></label>
+    <label class="field">內容（最多 200 字）<textarea id="msg" rows="5" maxlength="200" placeholder="例：掃描槍掃寶礦力常常沒反應；豆漿售價要改成 45"></textarea></label>
+    <div class="spread"><span class="small muted" id="count">0 / 200</span><button type="button" class="primary" id="send">送出</button></div>`;
+
+  function renderList() {
+    document.getElementById('list').innerHTML = `<table><thead><tr><th>時間</th><th>類型</th><th>內容</th><th>回報人</th><th>同步</th></tr></thead><tbody>
+      ${data.items.map(f => `<tr><td class="num">${esc(f.created_at.slice(5))}</td><td>${esc(f.category)}</td><td>${esc(f.message)}</td><td>${esc(f.staff_name)}</td>
+        <td><span class="chip ${SYNC[f.sync][1]}">${SYNC[f.sync][0]}</span></td></tr>`).join('') || '<tr><td colspan="5" class="muted">還沒有回報。</td></tr>'}</tbody></table>`;
+  }
+  const msg = document.getElementById('msg');
+  msg.oninput = () => { document.getElementById('count').textContent = `${msg.value.length} / 200`; };
+  document.getElementById('send').onclick = () => run(async () => {
+    data = await api('/api/feedback', { category: document.getElementById('cat').value, message: msg.value });
+    msg.value = ''; msg.oninput(); renderList(); toast('已送出，謝謝回報');
+  });
+  renderList();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>結帳｜羽球館 POS</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<div class="wrap">
+  <header id="app-header"></header>
+  <main id="main"></main>
+</div>
+<script src="/assets/common.js"></script>
+<script>
+(async function () {
+  const { api, money, esc, run, toast, CATS } = POS;
+  const ui = { method: null, received: null, confirmed: false, priceLine: null, scanMsg: null, newCode: null, showCodes: false,
+               search: null, searchCat: '', last: null, inv: { carrier: '', buyer_ban: '', buyer_title: '', donate_code: '' } };
+  let cat, cart;
+  const me = await POS.header();
+  const can = POS.can;
+  const main = document.getElementById('main');
+
+  async function reload() { [cat, cart] = await Promise.all([api('/api/catalog'), api('/api/cart')]); render(); }
+  async function act(path, body, after) {
+    const r = await run(() => api('/api/cart/' + path, body || {}));
+    if (r) { cart = r; if (after) after(r); render(); }
+    return r;
+  }
+
+  const courts = () => cat.products.filter(p => (p.category === 'court' || p.category === 'event') && p.active);
+  const parkHint = () => `每小時 ${money(cart.parking_rate)}，最多 ${money(cart.parking_max)}`;
+
+  function closedView() {
+    const d = cart.day;
+    if (d.overdue) return `<section class="card"><h1>營業日 ${d.business_date} 還沒日結</h1><p>已經過了換日時間 ${d.cutoff}，要先把這個營業日日結，才能開新的一天、繼續結帳。</p>
+      <p><a href="/day.html">前往日結 →</a></p></section>`;
+    if (d.closed) return `<section class="card"><h1>營業日 ${d.business_date} 已日結</h1><p>不能再收款。要改請到 <a href="/day.html">日結</a> 由有權限的人更正解鎖；過了換日時間 ${d.cutoff} 就可以開新的一天。</p></section>`;
+    return `<section class="card"><div class="steps" aria-hidden="true"><span class="on"></span><span></span></div>
+      <p class="eyebrow">步驟 1／2 · 每日營業前</p><h1>今天還沒開帳</h1><p>先清點抽屜備用金完成開帳，才能結帳。</p>
+      <p><a href="/cash.html">前往開帳 →</a></p></section>`;
+  }
+
+  function quickBar(locked) {
+    const items = courts().map(p => `<button type="button" data-pid="${p.id}" ${locked ? 'disabled' : ''}><span class="q-name">${esc(p.name.replace('場租 ', ''))}</span><span class="q-price">${money(p.price)}</span></button>`).join('');
+    const park = `<button type="button" class="parking" data-parkadd><span class="q-name">停車費 1 小時（代收）</span><span class="q-price">+${money(cart.parking_rate)}</span></button>`;
+    const codes = ui.showCodes ? `<div class="codes">${courts().map(p => `<div class="codecard">${POS.ean13svg(p.barcode)}<b>${esc(p.name)}</b><span class="small num">${money(p.price)}</span></div>`).join('')}
+        <div class="codecard">${POS.ean13svg(cart.parking_code)}<b>停車費（每小時，代收）</b><span class="small num">+${money(cart.parking_rate)}</span></div></div>
+        <p class="small muted" style="margin-top:6px">可以用掃描槍直接刷螢幕上的條碼，也可以到 <a href="/barcodes.html" target="_blank">條碼卡</a> 印出來放櫃台。</p>` : '';
+    return `<div class="spread" style="margin-top:14px"><h3 style="margin:0">快捷：場租（每小時）、暢打（每人）與停車費</h3>
+        <button type="button" class="small" data-codes>${ui.showCodes ? '收起條碼' : '顯示條碼（刷螢幕）'}</button></div>
+      <div class="quick">${items}${park}</div>${codes}`;
+  }
+
+  // 搜尋結果只更新結果區，不重畫整頁：中文輸入法選字中不會被打斷
+  function searchResults(locked) {
+    const q = (ui.search || '').trim().toLowerCase();
+    const list = cat.products.filter(p => p.active && (!ui.searchCat || p.category === ui.searchCat) &&
+      (!q || p.name.toLowerCase().includes(q) || p.barcode.includes(q) || (CATS[p.category] || '').includes(q))).slice(0, ui.searchCat ? 60 : 24);
+    return list.map(p => `<button type="button" data-pid="${p.id}" ${locked ? 'disabled' : ''}><span>${esc(p.name)}</span><span class="num">${money(p.price)}</span></button>`).join('') || '<p class="muted">找不到符合的商品。</p>';
+  }
+
+  function searchPanel(locked) {
+    if (ui.search === null) return '';
+    const cats = [['', '全部'], ...Object.entries(CATS)];
+    return `<div class="notice" style="margin-top:10px"><label class="field">手動找商品（品名、部分條碼或分類）<input id="searchBox" value="${esc(ui.search)}" autocomplete="off" placeholder="例：豆漿、2000001、穿線"></label>
+      <div class="seg" role="group" aria-label="分類" style="margin-top:8px">${cats.map(([k, v]) => `<button type="button" data-scat="${k}" aria-pressed="${ui.searchCat === k}">${esc(v)}</button>`).join('')}</div>
+      <div class="search-results" id="searchResults">${searchResults(locked)}</div></div>`;
+  }
+
+  function refreshSearch() {
+    const el = document.getElementById('searchResults');
+    if (el) el.innerHTML = searchResults(cart.tx && cart.tx.status !== 'DRAFT');
+  }
+
+  function newProductForm() {
+    if (!ui.newCode) return '';
+    if (!can('MANAGE_PRODUCTS')) return `<p class="msg scanmsg">${esc(ui.scanMsg.text)} 請有「商品主檔」權限的人登入後掃一次，就能當場建檔。</p>`;
+    return `<div class="notice gold stack scanmsg"><b>新商品建檔：<span class="num">${esc(ui.newCode)}</span></b>
+      <div class="form"><label>名稱<input id="npName"></label>
+        <label>分類<select id="npCat">${Object.entries(CATS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+        <label>售價<input id="npPrice" inputmode="numeric"></label></div>
+      <div class="row"><button type="button" class="primary" data-np-save>建檔並加入這筆</button><button type="button" data-np-cancel>不要</button></div></div>`;
+  }
+
+  function priceEditor(l) {
+    return `<tr><td colspan="5"><div class="notice gold stack">
+      <b>改「${esc(l.name)}」的成交價（原價 ${money(l.unit)}，不能高於原價，要填原因）</b>
+      <div class="form"><label>成交價<input id="opPrice" inputmode="numeric" value="${l.final}"></label>
+        <label style="grid-column:span 2">原因<input id="opReason" maxlength="60" placeholder="例：老闆同意熟客價" value="${esc(l.override_reason || '')}"></label></div>
+      <div class="row"><button type="button" class="primary" data-op-save="${l.id}">改價</button>
+        ${l.override_price != null ? `<button type="button" data-op-clear="${l.id}">恢復原價</button>` : ''}<button type="button" data-op-cancel>不要</button></div></div></td></tr>`;
+  }
+
+  function cartTable(draft) {
+    const t = cart.tx, tot = cart.totals;
+    if (!cart.lines.length && !t.parking_hours && !t.manual_amount) return '<p class="muted" style="margin-top:14px">刷條碼或按上面的快捷鍵加入。</p>';
+    let rows = cart.lines.map(l => {
+      const changed = l.final !== l.unit;
+      const bq = l.bundle_qty || 0;
+      return `<tr><td class="name"><b>${esc(l.name)}</b>${l.label ? ` <span class="chip ${l.override_price != null ? '' : 'green'}">${esc(l.label)}</span>` : ''}${l.bundle_label ? ` <span class="chip gold">組合：${esc(l.bundle_label)}</span>` : ''}
+          <div class="sub">${CATS[l.category] || ''}${bq && bq < l.qty ? ` · 其中 ${bq} 件參加組合（原價 ${money(l.unit)}）` : ''}</div></td>
+        <td class="r num">${changed ? `<s>${money(l.unit)}</s>` : ''}${money(l.final)}</td>
+        <td>${draft ? `<span class="qty"><button type="button" data-qty="-1" data-line="${l.id}" aria-label="減一">−</button>
+            <input type="number" min="0" max="999" value="${l.qty}" data-setqty="${l.id}" aria-label="${esc(l.name)} 數量">
+            <button type="button" data-qty="1" data-line="${l.id}" aria-label="加一">＋</button></span>` : `<span class="num">× ${l.qty}</span>`}</td>
+        <td class="r num"><b>${money(l.total)}</b></td>
+        <td class="r">${draft && l.kind === 'sale' && can('OVERRIDE_PRICE') ? `<button type="button" class="small" data-op-open="${l.id}">改價</button>` : ''}</td></tr>` + (ui.priceLine === l.id ? priceEditor(l) : '');
+    }).join('');
+    (cart.bundles || []).forEach(a => { rows += `<tr class="deduct"><td class="name"><b>折扣（${esc(a.name)}）</b><div class="sub">組合優惠${a.times > 1 ? ` · 套用 ${a.times} 次` : ''}</div></td><td></td><td></td>
+      <td class="r num"><b>${money(-a.discount)}</b></td><td></td></tr>`; });
+    if (t.manual_amount) rows += `<tr class="deduct"><td class="name"><b>議價折抵</b><div class="sub">${esc(t.manual_reason || '沒填原因')} · ${esc(t.manual_by || '')}</div></td><td></td><td></td>
+      <td class="r num"><b>${money(-t.manual_amount)}</b></td><td class="r">${can('MANUAL_DISCOUNT') ? '<button type="button" class="small" data-manual>修改</button>' : ''}</td></tr>`;
+    if (t.parking_hours) rows += `<tr><td class="name"><b>停車費（代收）</b><div class="sub">幫停車場代收 · ${parkHint()}</div></td><td></td>
+      <td><span class="qty"><button type="button" data-park="-1" aria-label="少一小時">−</button><input type="number" min="0" max="99" value="${t.parking_hours}" data-setpark aria-label="停車小時">
+        <button type="button" data-park="1" aria-label="多一小時">＋</button></span> <span class="small muted">小時</span></td><td class="r num"><b>${money(tot.parking)}</b></td><td></td></tr>`;
+    return `<table class="cart"><thead><tr><th>品項</th><th class="r">單價</th><th>數量</th><th class="r">小計</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
+  function invoiceBox() {
+    const v = ui.inv;
+    const filled = v.carrier || v.buyer_ban || v.donate_code;
+    return `<details class="box" ${filled ? 'open' : ''} style="margin-top:10px"><summary>發票資訊（選填）${filled ? ' · 已填' : ''}</summary>
+      <div class="form" style="margin-top:8px">
+        <label>手機條碼載具<input id="invCarrier" value="${esc(v.carrier)}" placeholder="/ABC1234" autocomplete="off"></label>
+        <label>統一編號<input id="invBan" value="${esc(v.buyer_ban)}" inputmode="numeric" maxlength="8"></label>
+        <label>抬頭<input id="invTitle" value="${esc(v.buyer_title)}" maxlength="60"></label>
+        <label>捐贈碼<input id="invDonate" value="${esc(v.donate_code)}" inputmode="numeric" maxlength="7"></label></div>
+      <p class="small muted" style="margin-top:6px">電子發票還沒正式串接：這裡先把資訊記在交易上，補開發票時看得到。</p></details>`;
+  }
+
+  function payPanel() {
+    const t = cart.tx, tot = cart.totals, draft = t.status === 'DRAFT';
+    let h = `<h2>收款</h2>
+      <div class="tot"><span>品項小計</span><span class="num">${money(tot.gross)}</span></div>
+      ${tot.bundle ? `<div class="tot"><span>組合優惠</span><span class="num">${money(-tot.bundle)}</span></div>` : ''}
+      ${tot.manual ? `<div class="tot"><span>議價折抵</span><span class="num">${money(-tot.manual)}</span></div>` : ''}
+      ${tot.parking ? `<div class="tot"><span>停車費代收 ${t.parking_hours} 小時</span><span class="num">+${money(tot.parking)}</span></div>` : ''}
+      <div class="tot big"><span>應收</span><span class="num">${money(tot.total)}</span></div><div class="stack" style="margin-top:12px">`;
+    if (can('MANUAL_DISCOUNT')) h += `<button type="button" data-manual ${!cart.lines.length ? 'disabled' : ''}>${t.manual_amount ? '修改議價' : '議價（輸入應付金額）'}</button>`;
+    if (draft) {
+      h += `<button type="button" class="primary" data-lock style="min-height:64px;font-size:22px" ${!cart.lines.length ? 'disabled' : ''}>確認</button>`;
+      if (cart.lines.length) h += `<button type="button" class="small danger" data-cancel>整筆取消（單號保留）</button>`;
+    } else {
+      h += `<button type="button" class="small" data-unlock>取消鎖定（回去改品項）</button>`;
+      if (tot.total === 0) h += invoiceBox() + `<button type="button" class="primary" data-complete>完成（不收款）</button>`;
+      else {
+        h += `<div class="pay" role="group" aria-label="付款方式">${['現金', '轉帳', 'TWQR', 'LINE Pay'].map(m => `<button type="button" data-method="${m}" aria-pressed="${ui.method === m}">${m}</button>`).join('')}</div>`;
+        if (ui.method === '現金') {
+          const quick = [tot.total, ...[100, 500, 1000, 2000].filter(v => v > tot.total)].slice(0, 4);
+          const ok = ui.received != null && ui.received >= tot.total;
+          h += `<div class="row">${quick.map((v, i) => `<button type="button" class="small" data-recv="${v}" aria-pressed="${ui.received === v}">${i === 0 ? '剛好 ' : ''}${money(v)}</button>`).join('')}</div>
+            <label class="field">收到現金<input id="recvOther" inputmode="numeric" value="${ui.received ?? ''}" placeholder="輸入收到的金額"></label>
+            <div class="tot"><span>找零</span><span class="num" style="font-size:22px;font-weight:800" id="change">${ok ? money(ui.received - tot.total) : '—'}</span></div>`;
+        } else if (ui.method) {
+          h += `<label class="row" for="paid" style="font-weight:700"><input type="checkbox" id="paid" ${ui.confirmed ? 'checked' : ''}> 款項已收到（已核對 ${ui.method} 入帳）</label>`;
+        }
+        if (ui.method) {
+          const ready = ui.method === '現金' ? (ui.received != null && ui.received >= tot.total) : ui.confirmed;
+          h += invoiceBox() + `<button type="button" class="primary" data-complete id="completeBtn" ${ready ? '' : 'disabled'}>完成收款</button>`;
+        }
+      }
+    }
+    return h + '</div>';
+  }
+
+  function render() {
+    if (!cart.tx) { main.innerHTML = closedView(); return; }
+    const t = cart.tx, draft = t.status === 'DRAFT';
+    const focusId = document.activeElement && document.activeElement.id;
+    main.innerHTML = `<div class="pos">
+      <section class="card">
+        <div class="spread"><div><p class="eyebrow green">現場結帳</p><h1 style="margin:0">單號 <span class="num">${t.id}</span></h1></div>
+          <div class="row">${draft ? '<span class="chip green">輸入中</span>' : '<span class="chip">已鎖定</span>'}
+            <button type="button" class="small" data-search>${ui.search === null ? '手動找商品' : '收起搜尋'}</button></div></div>
+        <div class="scanbox" style="margin-top:12px"><input id="scan" autocomplete="off" placeholder="掃描或輸入條碼（場租、商品、暢打、停車費）" aria-label="掃碼欄"></div>
+        ${ui.scanMsg && !ui.newCode ? `<p class="${ui.scanMsg.ok ? 'okbox' : 'msg'} scanmsg">${esc(ui.scanMsg.text)}</p>` : ''}
+        ${newProductForm()}${searchPanel(!draft)}${quickBar(!draft)}
+        <div style="margin-top:16px">${cartTable(draft)}</div>
+      </section>
+      <section class="card sticky" id="pay">${payPanel()}</section></div>`;
+    if (ui.newCode && can('MANAGE_PRODUCTS')) document.getElementById('npName').focus();
+    else if (ui.priceLine != null) document.getElementById('opPrice')?.focus();
+    else if (focusId && ['searchBox', 'recvOther', 'invCarrier', 'invBan', 'invTitle', 'invDonate'].includes(focusId)) {
+      const el = document.getElementById(focusId); if (el) { el.focus(); try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) { /* number 欄位不支援 */ } }
+    } else document.getElementById('scan')?.focus();
+  }
+
+  function resetPay() { ui.method = null; ui.received = null; ui.confirmed = false; }
+
+  async function scan(code) {
+    code = code.trim(); if (!code) return;
+    if (/^\/[0-9A-Za-z.+\-]{7}$/.test(code)) {   // 掃到手機條碼載具：放進發票欄，不加入購物車
+      ui.inv.carrier = code.toUpperCase(); ui.scanMsg = { ok: true, text: `已填入手機條碼載具 ${ui.inv.carrier}` }; POS.sound('ok'); render(); return;
+    }
+    ui.newCode = null;
+    const now = Date.now(), dup = ui.last && ui.last.code === code && now - ui.last.t < 1500;
+    ui.last = { code, t: now };
+    try {
+      const r = await api('/api/cart/scan', { barcode: code });
+      cart = r; ui.scanMsg = { ok: true, text: `已加入 ${r.result.added}` }; POS.sound(dup ? 'dup' : 'ok');
+    } catch (e) {
+      ui.scanMsg = { ok: false, text: e.message }; POS.sound('error');
+      if (e.code === 'UNKNOWN_BARCODE') ui.newCode = code;
+    }
+    render();
+  }
+
+  async function manual() {
+    const t = cart.tx;
+    const base = cart.totals.total + cart.totals.manual;    // 還沒議價前的應收（含停車代收）
+    const r = await POS.calculator({ title: '議價：輸入應付金額', base, initial: t.manual_amount ? base - t.manual_amount : '',
+      reason: t.manual_reason || '', allowClear: !!t.manual_amount,
+      hint: `直接輸入議價後客人要付的總金額，系統自動算出折抵多少（例：原本 30,000 議到 29,500 → 輸入 29500）。計算機可以輔助計算，例如預約已付 2 小時：${money(base)}−450×2。` +
+        `最多只能折 ${money(cart.totals.eligible)}（場租、飲料、商品；停車費、代收、暢打不折）。` });
+    if (r) act('manual', { amount: r.amount, reason: r.reason }, () => toast(r.amount ? `已議價：折抵 ${money(r.amount)}` : '已取消議價'));
+  }
+
+  main.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b || b.disabled) return;
+    const d = b.dataset;
+    if (d.pid) act('add', { product_id: +d.pid }, r => { ui.scanMsg = { ok: true, text: `已加入 ${r.result.added}` }; ui.newCode = null; POS.sound('ok'); });
+    else if ('parkadd' in d) act('parking', { hours: cart.tx.parking_hours + 1 }, () => { ui.scanMsg = { ok: true, text: '已加入停車費 1 小時（代收）' }; POS.sound('ok'); });
+    else if ('codes' in d) { ui.showCodes = !ui.showCodes; render(); }
+    else if ('scat' in d) { ui.searchCat = d.scat; document.querySelectorAll('[data-scat]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); refreshSearch(); }
+    else if ('search' in d) { ui.search = ui.search === null ? '' : null; render(); if (ui.search !== null) document.getElementById('searchBox').focus(); }
+    else if (d.qty) act('qty', { line_id: +d.line, delta: +d.qty });
+    else if (d.park) act('parking', { hours: Math.max(0, cart.tx.parking_hours + +d.park) });
+    else if (d.opOpen) { ui.priceLine = +d.opOpen; render(); }
+    else if ('opCancel' in d) { ui.priceLine = null; render(); }
+    else if (d.opSave) act('price', { line_id: +d.opSave, price: parseInt(document.getElementById('opPrice').value, 10), reason: document.getElementById('opReason').value },
+      () => { ui.priceLine = null; toast('已改價，完成時會記進操作紀錄'); });
+    else if (d.opClear) act('price', { line_id: +d.opClear, price: null }, () => { ui.priceLine = null; });
+    else if ('manual' in d) manual();
+    else if ('npCancel' in d) { ui.newCode = null; ui.scanMsg = null; render(); }
+    else if ('npSave' in d) run(async () => {
+      const code = ui.newCode;
+      await api('/api/products', { barcode: code, name: document.getElementById('npName').value, category: document.getElementById('npCat').value,
+        price: parseInt(document.getElementById('npPrice').value, 10) });
+      ui.newCode = null; cat = await api('/api/catalog'); await scan(code);
+    });
+    else if ('lock' in d) act('lock', {}, () => { resetPay(); ui.scanMsg = null; ui.newCode = null; ui.priceLine = null; });
+    else if ('unlock' in d) act('unlock', {}, resetPay);
+    else if ('cancel' in d) act('cancel', {}, () => { resetPay(); ui.inv = { carrier: '', buyer_ban: '', buyer_title: '', donate_code: '' }; toast('已取消，單號保留在紀錄裡'); });
+    else if (d.method) { ui.method = d.method; ui.received = null; ui.confirmed = false; render(); }
+    else if (d.recv) { ui.received = +d.recv; render(); }
+    else if ('complete' in d) act('complete', { method: ui.method, received: ui.received, confirmed: ui.confirmed, invoice: ui.inv }, r => {
+      const res = r.result; resetPay(); ui.scanMsg = null; ui.inv = { carrier: '', buyer_ban: '', buyer_title: '', donate_code: '' };
+      toast(`已完成 ${res.id}` + (res.change ? `，找零 ${money(res.change)}` : '')); POS.sound('ok');
+      POS.header({ noTutorial: true, noDrawerPrompt: true });
+    });
+  });
+
+  let scanTimer = null;
+  main.addEventListener('keydown', e => {
+    if (e.target.id === 'scan' && e.key === 'Enter') { e.preventDefault(); clearTimeout(scanTimer); const v = e.target.value; e.target.value = ''; scan(v); }
+    if (e.target.id === 'invCarrier' && e.key === 'Enter') e.preventDefault();
+  });
+  main.addEventListener('input', e => {
+    const t = e.target;
+    if (t.id === 'scan') {   // 掃描槍沒送 Enter 時：停 300ms 自動送出
+      clearTimeout(scanTimer);
+      if (t.value.length >= 6) scanTimer = setTimeout(() => { const v = t.value; t.value = ''; scan(v); }, 300);
+    } else if (t.id === 'searchBox') {
+      if (e.isComposing) return;            // 注音、倉頡選字中：等選完（compositionend）再搜尋
+      ui.search = t.value; refreshSearch();
+    } else if (t.id === 'recvOther') {
+      const n = parseInt(t.value, 10); ui.received = n >= 0 ? n : null;
+      const ok = ui.received != null && ui.received >= cart.totals.total;
+      document.getElementById('change').textContent = ok ? money(ui.received - cart.totals.total) : '—';
+      const btn = document.getElementById('completeBtn'); if (btn) btn.disabled = !ok;
+      document.querySelectorAll('[data-recv]').forEach(x => x.setAttribute('aria-pressed', 'false'));
+    } else if (t.id === 'invCarrier') ui.inv.carrier = t.value.trim().toUpperCase();
+    else if (t.id === 'invBan') ui.inv.buyer_ban = t.value.trim();
+    else if (t.id === 'invTitle') ui.inv.buyer_title = t.value;
+    else if (t.id === 'invDonate') ui.inv.donate_code = t.value.trim();
+  });
+  main.addEventListener('compositionend', e => {
+    if (e.target.id === 'searchBox') { ui.search = e.target.value; refreshSearch(); }
+  });
+  main.addEventListener('change', e => {
+    const t = e.target;
+    if (t.id === 'paid') { ui.confirmed = t.checked; render(); }
+    else if (t.dataset.setqty) { const n = parseInt(t.value, 10); act('setqty', { line_id: +t.dataset.setqty, qty: n >= 0 ? n : 1 }); }
+    else if ('setpark' in t.dataset) { const n = parseInt(t.value, 10); act('parking', { hours: n >= 0 ? n : 0 }); }
+  });
+
+  await reload();
+})();
+</script>
+</body>
+</html>

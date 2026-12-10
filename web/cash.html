@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>開帳｜羽球館 POS</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<div class="wrap">
+  <header id="app-header"></header>
+  <main id="main"></main>
+</div>
+<script src="/assets/common.js"></script>
+<script>
+(async function () {
+  const { api, money, esc, run, toast } = POS;
+  let me = await POS.header(), cv, mode = null;   // mode: null | 'correct'
+  const main = document.getElementById('main');
+
+  function form(intro, target, note, button, withTarget) {
+    return `<form class="card" id="cashForm">
+      ${intro}
+      <div id="den"></div>
+      <div class="form" style="margin-top:14px">
+        ${withTarget ? `<label>目標備用金總額<input id="target" type="number" min="0" step="1" value="${target}"></label>` : ''}
+        <label style="grid-column:span 2">備註<input id="note" maxlength="200" value="${esc(note || '')}" placeholder="差額原因或其他說明"></label></div>
+      <div class="notice" style="margin-top:14px" id="sum"></div>
+      <label class="row" style="margin-top:14px;font-weight:700"><input type="checkbox" id="ok">我已人工清點上述面額與數量，確認紀錄正確</label>
+      <div class="row" style="margin-top:14px">${mode ? '<button type="button" data-cancelmode>不改了</button>' : ''}<button class="dark" id="submit" disabled>${button}</button></div>
+    </form>`;
+  }
+
+  function bindForm(values, withTarget, submit) {
+    const sum = document.getElementById('sum');
+    const paint = total => {
+      if (!withTarget) { sum.className = 'notice'; sum.innerHTML = `實際清點：<b class="num">${money(total)}</b>`; return; }
+      const target = parseInt(document.getElementById('target').value, 10) || 0;
+      sum.className = 'notice ' + (total === target ? 'ok' : 'bad');
+      sum.innerHTML = `<span class="total-line"><span>實際清點 <strong>${money(total)}</strong></span><span>目標 <b class="num">${money(target)}</b></span><span>差額 <b class="num">${money(total - target)}</b></span></span>`;
+    };
+    const ed = POS.denomEditor(document.getElementById('den'), values, paint);
+    if (withTarget) document.getElementById('target').oninput = () => paint(ed.total());
+    document.getElementById('ok').onchange = e => { document.getElementById('submit').disabled = !e.target.checked; };
+    document.getElementById('cashForm').onsubmit = e => { e.preventDefault(); submit(ed); };
+  }
+
+  function render() {
+    const st = cv.state, o = cv.opening;
+    if (mode === 'correct') {
+      main.innerHTML = `<div class="page-head"><div><p class="eyebrow">修改開帳</p><h1>修改今天的開帳點鈔</h1></div></div>` +
+        form(`<p class="notice gold" style="margin-bottom:14px">直接改成正確的數字。操作紀錄會記下誰在幾點、從多少改成多少。</p>`,
+          o.target, o.note, '確認修改', true);
+      bindForm(o.denoms, true, ed => run(async () => {
+        cv = await api('/api/cash/correct', { target: parseInt(document.getElementById('target').value, 10), denoms: ed.get(), note: document.getElementById('note').value, confirmed: true });
+        mode = null; render(); toast('開帳已修改，操作紀錄有記下改前改後');
+      }));
+      return;
+    }
+    if (st.closed) {
+      main.innerHTML = `<div class="page-head"><div><p class="eyebrow">營業日 ${st.business_date}</p><h1>這個營業日已日結</h1></div></div>
+        <section class="card"><p>已於 ${esc(st.closed_at)} 日結鎖定。過了換日時間 ${st.cutoff} 後，就可以開新的一天。</p>
+        <a href="/day.html">查看日結 →</a></section>`;
+      return;
+    }
+    if (!st.opened) {
+      const head = `<div class="page-head"><div><div class="steps" aria-hidden="true"><span class="on"></span><span></span></div>
+        <p class="eyebrow">步驟 1／2 · 每日營業前</p><h1>先完成今日現金開帳</h1>
+        <p class="muted">清點抽屜備用金才能進入現場結帳。各面額數量與目標總額都可以調整；點錯了之後可以由有權限的人修改。</p></div></div>`;
+      if (!cv.can_open) {
+        main.innerHTML = head + `<section class="card"><p class="notice bad"><b>今天尚未開帳，暫時不能結帳。</b><br>目前登入的「${esc(me.staff.name)}」沒有開帳權限，請先下班登出，再由有開帳權限的人登入完成開帳。</p></section>`;
+        return;
+      }
+      main.innerHTML = head + form('', cv.default_target, '', '確認並完成今日開帳', true);
+      bindForm({}, true, ed => run(async () => {
+        cv = await api('/api/cash/open', { target: parseInt(document.getElementById('target').value, 10), denoms: ed.get(), note: document.getElementById('note').value, confirmed: true });
+        me = await POS.header(); render(); toast('今天的現金備用金已完成開帳');
+      }));
+      return;
+    }
+    main.innerHTML = `<div class="page-head"><div><div class="steps" aria-hidden="true"><span class="on"></span><span class="on"></span></div>
+        <p class="eyebrow">營業日 ${st.business_date}</p><h1>今日已開帳</h1></div></div>
+      <section class="card">
+        <div class="row"><span class="chip green">今日已開帳</span></div>
+        <h2 style="margin-top:10px">${st.business_date} · ${esc(o.by)} 開帳</h2>
+        <div class="total-line"><span>清點總額 <strong>${money(o.counted)}</strong></span><span>目標 <b class="num">${money(o.target)}</b></span>
+          <span>差額 <b class="num" style="color:${o.counted === o.target ? 'var(--ok)' : 'var(--warn)'}">${money(o.counted - o.target)}</b></span></div>
+        <p class="small muted" style="margin-top:6px">開帳時間：${esc(o.at)}${o.note ? `<br>備註：${esc(o.note)}` : ''}</p>
+        <div class="row" style="margin-top:8px">${POS.DENOMS.map(d => `<span class="chip gray num">NT$${d} × ${o.denoms[d] || 0}</span>`).join('')}</div>
+        <div class="row" style="margin-top:14px"><button type="button" class="primary" data-go>步驟 2／2 · 前往現場結帳</button>
+          ${cv.can_correct ? '<button type="button" data-correct>修改開帳</button>' : ''}</div>
+      </section>`;
+  }
+
+  main.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if ('go' in b.dataset) location.href = '/checkout.html';
+    else if ('correct' in b.dataset) { mode = 'correct'; render(); }
+    else if ('cancelmode' in b.dataset) { mode = null; render(); }
+  });
+  cv = await api('/api/cash');
+  render();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>交易紀錄｜羽球館 POS</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<div class="wrap">
+  <header id="app-header"></header>
+  <main>
+    <div class="page-head"><div><p class="eyebrow green">交易紀錄</p><h1>交易與操作紀錄</h1></div>
+      <label class="field">營業日<input id="date" type="date"></label></div>
+    <section class="card"><h2>交易</h2>
+      <p class="small muted" id="scope"></p>
+      <div class="tablewrap" id="txs"></div></section>
+    <section class="card" style="margin-top:16px" id="logBox"><h2>操作紀錄</h2>
+      <p class="small muted">只記會動到錢、時數或權限的操作（開帳、改價、手動折抵、作廢、日結、設定）。掃碼、加減品項不記。</p>
+      <div class="tablewrap" id="log"></div></section>
+  </main>
+</div>
+<script src="/assets/common.js"></script>
+<script>
+(async function () {
+  const { api, money, esc, run, toast, time } = POS;
+  const STATUS = { DONE: '完成', VOIDED: '已作廢', CANCELLED: '已取消' };
+  let pending = null, reason = '', reasons = [];
+  const me = await POS.header();
+  const dateInput = document.getElementById('date');
+  dateInput.value = me.business_date;
+
+  async function load() {
+    const data = await api('/api/transactions?date=' + encodeURIComponent(dateInput.value));
+    reasons = data.void_reasons || [];
+    document.getElementById('scope').textContent = (data.see_all ? '這個營業日的全部交易。' : '你的帳號只能看自己收的交易。') +
+      '已完成的單不能修改或刪除；打錯或退貨用「作廢」：原單保留，另列一筆沖銷。';
+    const rows = data.transactions.slice().reverse().map(t => {
+      const items = t.lines.map(l => esc(l.name) + (l.qty > 1 ? ' ×' + l.qty : '') + (l.label ? `（${esc(l.label)}）` : '')).join('、') || '（空單）';
+      const bundleText = (() => { try { return JSON.parse(t.bundle_json || '[]').map(x => `${esc(x.name)}${x.times > 1 ? ' ×' + x.times : ''} ${money(-x.discount)}`).join('、'); } catch (e) { return ''; } })();
+      const extra = [bundleText ? `組合折扣：${bundleText}` : '', t.manual_amount ? `議價折抵 ${money(t.manual_amount)}${t.manual_reason ? '：' + esc(t.manual_reason) : ''}（${esc(t.manual_by || '')}）` : '',
+        t.parking_amount ? `停車代收 ${t.parking_hours} 小時 ${money(t.parking_amount)}` : '',
+        t.carrier ? `載具 ${esc(t.carrier)}` : '', t.buyer_ban ? `統編 ${esc(t.buyer_ban)}${t.buyer_title ? ' ' + esc(t.buyer_title) : ''}` : '',
+        t.donate_code ? `捐贈 ${esc(t.donate_code)}` : ''].filter(Boolean).join('；');
+      let action = '';
+      if (t.status === 'DONE') {
+        action = pending === t.id
+          ? (POS.can('VOID') ? `<div class="stack" style="min-width:220px"><b class="small">作廢原因（必填）</b>
+              <div class="seg">${[...reasons, '其他'].map(r => `<button type="button" class="small" data-reason="${esc(r)}" aria-pressed="${reason === r}">${esc(r)}</button>`).join('')}</div>
+              ${reason === '其他' ? '<input id="voidOther" maxlength="60" placeholder="請寫原因" aria-label="其他作廢原因">' : ''}
+              <div class="row"><button type="button" class="danger small" data-ok="${t.id}" ${reason ? '' : 'disabled'}>確認作廢</button> <button type="button" class="small" data-no>不要</button></div></div>`
+                             : `<span class="small" style="color:var(--warn)">你沒有作廢權限</span> <button type="button" class="small" data-no>好</button>`)
+          : `<button type="button" class="danger small" data-void="${t.id}">作廢</button>`;
+      }
+      let html = `<tr class="${t.status === 'VOIDED' ? 'void' : ''}"><td class="num keep">${t.id}</td><td class="num">${time(t.done_at || t.created_at)}</td>
+        <td>${items}${extra ? `<div class="small muted">${extra}</div>` : ''}</td><td>${esc(t.method || '—')}</td>
+        <td class="r num">${money(t.total)}</td><td class="keep">${STATUS[t.status]}</td><td class="keep">${esc(t.staff_name)}</td><td class="keep">${action}</td></tr>`;
+      if (t.status === 'VOIDED') html += `<tr class="reverse"><td class="num">沖銷</td><td class="num">${time(t.voided_at)}</td><td>沖銷 ${t.id}（原單保留）${t.void_reason ? `<div class="small">原因：${esc(t.void_reason)}</div>` : ''}</td><td>${esc(t.method)}</td><td class="r num">${money(-t.total)}</td><td>沖銷</td><td>${esc(t.voided_by)}</td><td></td></tr>`;
+      return html;
+    }).join('');
+    document.getElementById('txs').innerHTML = `<table><thead><tr><th>單號</th><th>時間</th><th>內容</th><th>付款</th><th class="r">金額</th><th>狀態</th><th>收銀員</th><th></th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="9" class="muted">這天還沒有交易。</td></tr>'}</tbody></table>`;
+    document.getElementById('logBox').hidden = !data.see_all;
+    document.getElementById('log').innerHTML = `<table><thead><tr><th>時間</th><th>類型</th><th>內容</th><th>操作人</th></tr></thead><tbody>${
+      data.log.map(l => `<tr><td class="num">${esc(l.at.slice(5))}</td><td>${esc(l.type)}</td><td>${esc(l.text)}</td><td>${esc(l.staff_name)}${l.staff_role === '開發者' ? ' <span class="chip gray">開發者</span>' : ''}</td></tr>`).join('') ||
+      '<tr><td colspan="4" class="muted">這天沒有需要記錄的操作。</td></tr>'}</tbody></table>`;
+  }
+  dateInput.onchange = load;
+  document.querySelector('main').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.void) { pending = b.dataset.void; reason = ''; load(); }
+    else if ('no' in b.dataset) { pending = null; reason = ''; load(); }
+    else if (b.dataset.reason) { reason = b.dataset.reason; load().then(() => document.getElementById('voidOther')?.focus()); }
+    else if (b.dataset.ok) {
+      const text = reason === '其他' ? (document.getElementById('voidOther')?.value || '').trim() : reason;
+      if (!text) { toast('請寫作廢原因', true); return; }
+      run(async () => { await api('/api/transactions/void', { id: b.dataset.ok, reason: reason === '其他' ? '其他：' + text : text });
+        toast(`已作廢 ${b.dataset.ok}`); pending = null; reason = ''; await load(); POS.header({ noTutorial: true }); });
+    }
+  });
+  await load();
+})();
+</script>
+</body>
+</html>

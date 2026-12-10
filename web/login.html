@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登入｜羽球館 POS</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<main class="wrap"><div class="login card stack" id="box"><p class="muted">載入中…</p></div></main>
+<script src="/assets/common.js"></script>
+<script>
+(async function () {
+  const { api, esc, run } = POS;
+  const box = document.getElementById('box');
+  const brand = `<div class="row"><span class="brand-mark" aria-hidden="true">羽</span><span><b>羽球館 POS</b><br><span class="small muted">櫃台系統 · 本機</span></span></div>`;
+  const setup = await api('/api/setup');
+  if (setup.needs_setup) {
+    box.innerHTML = `${brand}<h1>第一次使用：建立老闆帳號</h1>
+      <p class="muted small">老闆帳號的權限固定全開：可以新增人員、設定每個角色能做什麼。系統不提供預設密碼。</p>
+      <label class="field">名稱<input id="name" autocomplete="off"></label>
+      <label class="field">PIN（4–8 位數字）<input id="pin" type="password" inputmode="numeric"></label>
+      <label class="field">再輸入一次 PIN<input id="pin2" type="password" inputmode="numeric"></label>
+      <button type="button" class="primary" id="go">建立並登入</button>`;
+    document.getElementById('go').onclick = () => run(async () => {
+      const name = document.getElementById('name').value.trim(), pin = document.getElementById('pin').value;
+      if (pin !== document.getElementById('pin2').value) throw new Error('兩次 PIN 不一樣');
+      await api('/api/setup', { name, pin });
+      const { staff } = await api('/api/staff');
+      const r = await api('/api/login', { staff_id: staff[0].id, pin });
+      location.href = r.next;
+    });
+    return;
+  }
+  const { staff } = await api('/api/staff');
+  let picked = null;
+  box.innerHTML = `${brand}<h1>上班登入</h1><p class="muted small">選自己的名字，輸入 PIN。</p>
+    <div class="staff-pick" id="pick">${staff.map(s => `<button type="button" data-id="${s.id}" aria-pressed="false">${esc(s.name)}<br><span class="small">${esc(s.role)}</span></button>`).join('')}</div>
+    <label class="field">PIN<input id="pin" type="password" inputmode="numeric" autocomplete="off"></label>
+    <button type="button" class="primary" id="go">登入</button>`;
+  document.getElementById('pick').onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    picked = +b.dataset.id;
+    document.querySelectorAll('#pick button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    document.getElementById('pin').focus();
+  };
+  const login = () => run(async () => {
+    if (!picked) throw new Error('請先選名字');
+    const r = await api('/api/login', { staff_id: picked, pin: document.getElementById('pin').value });
+    location.href = r.next;
+  });
+  document.getElementById('go').onclick = login;
+  document.getElementById('pin').onkeydown = e => { if (e.key === 'Enter') login(); };
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+# 執行資料（交易、人員 PIN、Sheet 設定）不進版控
+data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.log
+*.pid
+
+# 金鑰（範本是 .env.example）
+.env
+.env.*
+!.env.example
+update_token.txt
+
+# 打包產物
+dist/
+*.7z
+*.zip
+
+# Python / 編輯器
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+.claude/settings.local.json

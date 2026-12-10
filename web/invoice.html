@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>補開發票｜羽球館 POS</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<div class="wrap">
+  <header id="app-header"></header>
+  <main>
+    <div class="page-head no-print"><div><p class="eyebrow green">補開發票</p><h1>依交易彙總列印明細</h1>
+      <p class="muted">選營業日、再選一筆已完成的交易，依品項或分類彙總後列印。這是<b>預覽</b>，不是正式電子發票；正式開立要等電子發票串接（第二階段）。</p></div>
+      <label class="field">營業日<input id="date" type="date"></label></div>
+    <div class="cols">
+      <section class="card no-print"><h2>已完成的交易</h2><div class="tablewrap" id="list"></div></section>
+      <section class="card" id="detail"><p class="muted">從左邊選一筆交易。</p></section>
+    </div>
+  </main>
+</div>
+<script src="/assets/common.js"></script>
+<script>
+(async function () {
+  const { api, money, esc, run, time } = POS;
+  const me = await POS.header();
+  const dateInput = document.getElementById('date');
+  dateInput.value = me.business_date;
+  let picked = null, mode = 'item', data;
+
+  async function load() {
+    data = await run(() => api(`/api/invoice-preview?date=${encodeURIComponent(dateInput.value)}${picked ? '&tx=' + encodeURIComponent(picked) : ''}`));
+    if (!data) return;
+    document.getElementById('list').innerHTML = `<table><thead><tr><th>單號</th><th>時間</th><th>付款</th><th class="r">金額</th><th></th></tr></thead><tbody>
+      ${data.transactions.map(t => `<tr><td class="num">${t.id}</td><td class="num">${time(t.done_at)}</td><td>${esc(t.method)}</td><td class="r num">${money(t.total)}</td>
+        <td><button type="button" class="small ${picked === t.id ? 'primary' : ''}" data-pick="${t.id}">${picked === t.id ? '已選' : '選這筆'}</button></td></tr>`).join('') ||
+        '<tr><td colspan="5" class="muted">這天沒有已完成的交易。</td></tr>'}</tbody></table>`;
+    renderDetail();
+  }
+
+  function renderDetail() {
+    const box = document.getElementById('detail');
+    const d = data.detail;
+    if (!d) { box.innerHTML = '<p class="muted">從左邊選一筆交易。</p>'; return; }
+    const t = d.tx;
+    const rows = mode === 'item'
+      ? d.by_item.map(i => `<tr><td>${esc(i.name)}</td><td class="r num">${i.qty}</td><td class="r num">${money(i.unit)}</td><td class="r num">${money(i.amount)}</td></tr>`).join('')
+      : d.by_category.map(c => `<tr><td>${esc(c.name)}</td><td></td><td></td><td class="r num">${money(c.amount)}</td></tr>`).join('');
+    const ded = d.deductions.map(x => `<tr><td>${esc(x.name)}</td><td></td><td></td><td class="r num">${money(x.amount)}</td></tr>`).join('');
+    box.innerHTML = `<div class="spread no-print"><h2 style="margin:0">預覽</h2>
+        <div class="row"><div class="seg"><button type="button" data-mode="item" aria-pressed="${mode === 'item'}">依品項</button><button type="button" data-mode="cat" aria-pressed="${mode === 'cat'}">依分類</button></div>
+        <button type="button" class="primary" data-print>列印</button></div></div>
+      <div class="preview" style="margin-top:12px">
+        <div class="stamp">預覽 · 不是正式發票</div>
+        <b>羽球館</b><br><span class="small">交易編號 <span class="num">${t.id}</span>　${esc(t.done_at)}</span><br>
+        <span class="small">收銀員 ${esc(t.staff_name)}　付款 ${esc(t.method)}</span>
+        ${t.buyer_ban ? `<br><span class="small">買方統編 <span class="num">${esc(t.buyer_ban)}</span>${t.buyer_title ? '　' + esc(t.buyer_title) : ''}</span>` : ''}
+        ${t.carrier ? `<br><span class="small">載具 <span class="num">${esc(t.carrier)}</span></span>` : ''}
+        ${t.donate_code ? `<br><span class="small">捐贈碼 <span class="num">${esc(t.donate_code)}</span></span>` : ''}
+        <table style="margin-top:10px"><thead><tr><th>${mode === 'item' ? '品項' : '分類'}</th><th class="r">${mode === 'item' ? '數量' : ''}</th><th class="r">${mode === 'item' ? '單價' : ''}</th><th class="r">金額</th></tr></thead>
+          <tbody>${rows}${ded}</tbody></table>
+        <div class="tot big"><span>總計</span><span class="num">${money(t.total)}</span></div>
+      </div>`;
+  }
+
+  dateInput.onchange = () => { picked = null; load(); };
+  document.querySelector('main').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.pick) { picked = b.dataset.pick; load(); }
+    else if (b.dataset.mode) { mode = b.dataset.mode; renderDetail(); }
+    else if ('print' in b.dataset) window.print();
+  });
+  await load();
+})();
+</script>
+</body>
+</html>
