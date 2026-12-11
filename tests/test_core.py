@@ -1,0 +1,454 @@
+"""核心測試（core）：算錢、結帳、收款、開帳日結、資料庫升級。
+這些錯了帳就會不對，所以 tools/release.py 發版前一定先跑這支，沒全過就不准發版。
+執行：py -3 -m unittest tests.test_core"""
+import unittest
+
+from tests.fixtures import *  # noqa: F401,F403
+
+
+class PricingTest(unittest.TestCase):
+    def test_promo_in_time_window(self):
+        r = pricing.price_line(line("drink", 30, 2, product_id=5), WHEN, [PROMO])
+        self.assertEqual((r["final"], r["total"], r["label"]), (25, 50, "午後特價"))
+        r = pricing.price_line(line("drink", 30, 1, product_id=5), datetime(2026, 11, 24, 17, 0), [PROMO])
+        self.assertEqual(r["final"], 30)
+
+    def test_promo_end_date_inclusive(self):
+        p = dict(PROMO, dows=None, time_start=None, time_end=None)
+        self.assertTrue(pricing.promo_active(p, datetime(2026, 11, 30, 23, 59)))
+        self.assertFalse(pricing.promo_active(p, datetime(2026, 12, 1, 0, 0)))
+
+    def test_override_beats_promo(self):
+        r = pricing.price_line(line("drink", 30, 2, product_id=5, override_price=10, override_reason="熟客"), WHEN, [PROMO])
+        self.assertEqual((r["final"], r["total"], r["label"]), (10, 20, "改價：熟客"))
+
+    def test_plan_and_agency_never_get_promo(self):
+        r = pricing.price_line(line("plan", 3150, product_id=5), WHEN, [PROMO])
+        self.assertEqual(r["final"], 3150)
+        cat_promo = dict(PROMO, kind="PERCENT", percent=50, scope="CATEGORY", category="drink", product_id=None)
+        self.assertEqual(pricing.price_line(line("agency", 50), WHEN, [cat_promo])["final"], 50)
+
+    def test_percent_rounds_half_up(self):
+        p = dict(PROMO, kind="PERCENT", percent=85, price=None, product_ids=[5], product_id=None)
+        self.assertEqual(pricing.price_line(line("drink", 25, product_id=5), WHEN, [p])["final"], 21)     # 21.25 → 21
+        self.assertEqual(pricing.price_line(line("drink", 30, product_id=5), WHEN, [p])["final"], 26)     # 25.5 → 26
+
+    def test_category_and_multi_product_take_cheapest(self):
+        cat = dict(PROMO, name="飲料 9 折", kind="PERCENT", percent=90, scope="CATEGORY", category="drink", product_id=None, dows=None, time_start=None)
+        multi = dict(PROMO, name="指定兩樣 20 元", kind="PRICE", price=20, scope="PRODUCTS", product_ids=[5, 6], product_id=None, dows=None, time_start=None)
+        r = pricing.price_line(line("drink", 30, product_id=6), WHEN, [cat, multi])
+        self.assertEqual((r["final"], r["label"]), (20, "指定兩樣 20 元"))
+        r = pricing.price_line(line("drink", 30, product_id=7), WHEN, [cat, multi])
+        self.assertEqual((r["final"], r["label"]), (27, "飲料 9 折"))
+        r = pricing.price_line(line("goods", 100, product_id=8), WHEN, [cat, multi])
+        self.assertEqual(r["final"], 100)
+
+    def test_parse_percent_taiwan_style(self):
+        self.assertEqual([service.parse_percent(x) for x in ("8", "85", "9.5", "8折")], [80, 85, 95, 80])
+        with self.assertRaises(PosError):
+            service.parse_percent("0")
+
+    def test_parking_is_agency_added_to_total(self):
+        lines = [dict(line("drink", 20), total=20), dict(line("plan", 3150), total=3150)]
+        t = pricing.totals(lines, 0, 1)
+        self.assertEqual((t["parking"], t["total"], t["over_limit"]), (30, 3200, False))   # 停車是代收，加進總額、不受折抵上限
+        self.assertEqual(pricing.totals(lines, 0, 5)["parking"], 90)                       # 上限 90（3 小時）
+        self.assertTrue(pricing.totals(lines, 30, 0)["over_limit"])                        # 手動 30 > 飲料 20；方案不算
+
+    def test_stringing_pass_through(self):
+        l = dict(line("agency", 320), total=320, qty=1, house_cut=50)
+        self.assertEqual(pricing.pass_through(l), 270)
+        self.assertEqual(pricing.pass_through(dict(l, qty=2, total=640)), 540)
+        self.assertEqual(pricing.pass_through(dict(line("agency", 50), total=50)), 0)
+
+
+class BundlePricingTest(unittest.TestCase):
+    """組合優惠的帳：品項照原價記，整單另記一行組合折扣（不分攤）；品項小計 − 組合折扣 = 應收。"""
+
+    def check_balanced(self, lines, apps):
+        tot = pricing.totals(lines, bundle=pricing.bundle_total(apps))
+        self.assertEqual(tot["gross"], sum(l["total"] for l in lines))
+        self.assertEqual(tot["total"], tot["gross"] - sum(a["discount"] for a in apps))
+        self.assertNotIn("bundle_discount", lines[0])
+        return tot
+
+    def test_set_percent_victor_three_piece(self):
+        # Victor 衣服 1200 ＋ 球拍 3000 ＋ 球袋 1800，一起買整組 8 折
+        b = bundle("SET_PERCENT", [slot([1]), slot([2]), slot([3])], name="Victor 三件組", percent=80)
+        lines = [line("goods", 1200, product_id=1), line("goods", 3000, product_id=2), line("goods", 1800, product_id=3)]
+        priced, apps = pricing.price_cart(lines, WHEN, [], [b])
+        self.assertEqual(apps, [{"bundle_id": 1, "name": "Victor 三件組", "times": 1, "discount": 1200}])
+        self.assertEqual([l["total"] for l in priced], [1200, 3000, 1800])           # 品項照原價
+        tot = self.check_balanced(priced, apps)
+        self.assertEqual((tot["gross"], tot["total"]), (6000, 4800))
+
+    def test_set_needs_every_slot(self):
+        b = bundle("SET_PERCENT", [slot([1]), slot([2]), slot([3])], percent=80)
+        priced, apps = pricing.price_cart([line("goods", 1200, product_id=1), line("goods", 3000, product_id=2)], WHEN, [], [b])
+        self.assertEqual((apps, pricing.totals(priced)["total"]), ([], 4200))
+
+    def test_set_price(self):
+        b = bundle("SET_PRICE", [slot(category="drink", qty=3)], name="任選三瓶 50", price=50)
+        lines = [line("drink", 25, product_id=1), line("drink", 20, product_id=2), line("drink", 30, product_id=3)]
+        priced, apps = pricing.price_cart(lines, WHEN, [], [b])
+        self.assertEqual(apps[0]["discount"], 25)
+        self.assertEqual(self.check_balanced(priced, apps)["total"], 50)
+
+    def test_pair_same_price_only(self):
+        b = bundle("PAIR", [slot(category="drink", qty=2)], name="飲料買一送一", percent=0)
+        # 可樂 20 ×3、寶礦力 30 ×1：只有可樂能配一對，第三瓶和寶礦力原價
+        priced, apps = pricing.price_cart([line("drink", 20, 3, product_id=1), line("drink", 30, product_id=2)], WHEN, [], [b])
+        self.assertEqual((apps[0]["times"], apps[0]["discount"]), (1, 20))
+        self.assertEqual((priced[0]["bundle_qty"], priced[0]["total"], priced[1]["total"]), (2, 60, 30))
+        self.assertEqual(self.check_balanced(priced, apps)["total"], 70)
+
+    def test_pair_second_item_percent_repeats(self):
+        b = bundle("PAIR", [slot([1], qty=2)], name="第二件 6 折", percent=60)
+        priced, apps = pricing.price_cart([line("drink", 30, 5, product_id=1)], WHEN, [], [b])
+        self.assertEqual((apps[0]["times"], apps[0]["discount"], priced[0]["total"]), (2, 24, 150))
+        self.assertEqual(self.check_balanced(priced, apps)["total"], 126)                             # 30+18+30+18+30
+
+    def test_cheaper_of_promo_and_bundle_wins(self):
+        promo = dict(PROMO, name="飲料 5 折", kind="PERCENT", percent=50, scope="CATEGORY", category="drink",
+                     product_id=None, dows=None, time_start=None, time_end=None)
+        pair = bundle("PAIR", [slot(category="drink", qty=2)], name="第二件 8 折", percent=80)
+        priced, apps = pricing.price_cart([line("drink", 30, 2, product_id=1)], WHEN, [promo], [pair])
+        self.assertEqual((apps, priced[0]["total"], priced[0]["label"]), ([], 30, "飲料 5 折"))   # 5 折比較便宜
+        free = bundle("PAIR", [slot(category="drink", qty=2)], name="買一送一", percent=0)
+        priced, apps = pricing.price_cart([line("drink", 30, 2, product_id=1)], WHEN, [promo], [free])
+        self.assertEqual(apps, [])                       # 一樣便宜（都付 30）就維持期間折扣
+        promo7 = dict(promo, name="飲料 7 折", percent=70)
+        priced, apps = pricing.price_cart([line("drink", 30, 3, product_id=1)], WHEN, [promo7], [free])
+        # 兩瓶套買一送一（付 30，比 7 折的 42 便宜），第三瓶套 7 折（付 21）：品項 60＋21，組合折扣 30
+        self.assertEqual((apps[0]["name"], priced[0]["total"], apps[0]["discount"]), ("買一送一", 81, 30))
+        self.assertEqual(self.check_balanced(priced, apps)["total"], 51)
+
+    def test_override_and_plan_lines_excluded(self):
+        b = bundle("PAIR", [slot([1], qty=2)], percent=0)
+        lines = [line("drink", 30, 2, product_id=1, override_price=25, override_reason="熟客")]
+        self.assertEqual(pricing.price_cart(lines, WHEN, [], [b])[1], [])
+        self.assertEqual(pricing.price_cart([line("plan", 3150, 2, product_id=1)], WHEN, [], [b])[1], [])
+
+    def test_period_and_unlimited_uses(self):
+        b = bundle("PAIR", [slot([1], qty=2)], percent=0, date_from="2026-12-01")
+        self.assertEqual(pricing.price_cart([line("drink", 30, 4, product_id=1)], WHEN, [], [b])[1], [])   # 還沒生效
+        b["date_from"] = "2026-11-01"
+        self.assertEqual(pricing.price_cart([line("drink", 30, 4, product_id=1)], WHEN, [], [b])[1][0]["times"], 2)
+
+    def test_manual_limit_uses_net_amount(self):
+        b = bundle("PAIR", [slot([1], qty=2)], percent=0)
+        priced, apps = pricing.price_cart([line("drink", 20, 2, product_id=1)], WHEN, [], [b])
+        self.assertTrue(pricing.totals(priced, 30, 0, pricing.bundle_total(apps))["over_limit"])   # 扣組合後 20 < 手動 30
+
+
+class BundleFlowTest(FlowBase):
+    def setUp(self):
+        super().setUp()
+        self.open()
+        pid = lambda n: self.c.execute("select id from products where name = ?", (n,)).fetchone()[0]
+        self.cola, self.ace, self.blue = pid("可樂"), pid("勝利比賽級 ACE"), pid("勝利藍蓋")
+        code = lambda i: self.c.execute("select barcode from products where id = ?", (i,)).fetchone()[0]
+        self.cola_code, self.ace_code, self.blue_code = code(self.cola), code(self.ace), code(self.blue)
+
+    def add_cola_bogo(self):
+        service.create_bundle(self.c, self.boss, {"name": "可樂買一送一", "kind": "PAIR", "percent": "0", "date_from": "2026-11-24", "date_to": "2026-11-30",
+                                                  "slots": [{"scope": "PRODUCTS", "product_ids": [self.cola]}]})
+
+    def test_bundle_end_to_end_accounting(self):
+        with self.assertRaises(PosError):
+            service.create_bundle(self.c, self.pt, {})                                      # 工讀生不能設
+        with self.assertRaises(PosError):
+            service.create_bundle(self.c, self.boss, {"name": "x", "kind": "PAIR", "slots": [{"scope": "CATEGORY", "category": "drink"}]})  # 沒填日期
+        self.add_cola_bogo()
+        service.create_bundle(self.c, self.boss, {"name": "球組 8 折", "kind": "SET_PERCENT", "percent": "8", "date_from": "2026-11-24", "date_to": "2026-11-30",
+                                                  "slots": [{"scope": "PRODUCTS", "product_ids": [self.ace], "qty": 1},
+                                                            {"scope": "PRODUCTS", "product_ids": [self.blue], "qty": 1}]})
+        self.assertEqual(len(service.catalog(self.c)["bundles"]), 2)
+        for b in (self.cola_code, self.cola_code, self.ace_code, self.blue_code):          # 可樂 20 ×2、ACE 1160、藍蓋 930
+            service.add_product(self.c, self.pt, barcode=b)
+        cart = service.cart_view(self.c, self.pt)
+        self.assertEqual({a["name"]: a["discount"] for a in cart["bundles"]}, {"可樂買一送一": 20, "球組 8 折": 418})
+        self.assertEqual((cart["totals"]["gross"], cart["totals"]["total"]), (2130, 1692))
+        service.lock(self.c, self.pt)
+        r = service.complete(self.c, self.pt, "現金", 2000, True)
+        t = service.transaction_payload(self.c, r["id"])
+        self.assertEqual((t["total"], t["gross"], t["bundle_amount"]), (1692, 2130, 438))
+        day = service.day_view(self.c)["summary"]
+        self.assertEqual((day["drink"], day["goods"], day["bundle"]), (40, 2090, 438))    # 分類是折扣前金額，組合折扣整筆扣
+        self.assertEqual(day["reconcile"], day["actual"])
+        prev = service.invoice_preview(self.c, self.boss, tx_id=r["id"])["detail"]
+        self.assertEqual(sum(i["amount"] for i in prev["by_item"]) + sum(d["amount"] for d in prev["deductions"]), 1692)
+        self.assertIn("折扣（球組 8 折）", [d["name"] for d in prev["deductions"]])
+        self.assertTrue(self.c.execute("select 1 from op_log where type = '組合優惠'").fetchone())
+        service.void(self.c, self.boss, r["id"], "刷錯")
+        self.assertEqual(service.day_view(self.c)["summary"]["bundle"], 0)
+
+    def test_unlock_recomputes_and_end_bundle(self):
+        self.add_cola_bogo()
+        service.add_product(self.c, self.pt, barcode=self.cola_code)
+        service.add_product(self.c, self.pt, barcode=self.cola_code)
+        service.lock(self.c, self.pt)
+        self.assertEqual(service.cart_view(self.c, self.pt)["totals"]["total"], 20)
+        service.unlock(self.c, self.pt)
+        service.end_bundle(self.c, self.boss, service.catalog(self.c)["bundles"][0]["id"])
+        self.assertEqual(service.cart_view(self.c, self.pt)["totals"]["total"], 40)
+
+
+class BusinessDayTest(FlowBase):
+    def test_must_open_with_confirmation(self):
+        with self.assertRaises(PosError) as ctx:
+            service.add_product(self.c, self.pt, barcode="20000010")
+        self.assertEqual(ctx.exception.code, "NOT_OPENED")
+        self.assertEqual(service.landing_page(self.c), "/cash.html")
+        with self.assertRaises(PosError):
+            service.open_day(self.c, self.pt, 5000, FIVE_THOUSAND, "", False)   # 沒勾人工清點
+        self.open(denoms={"1000": 4, "500": 1, "100": 4})                         # 4900，差 100
+        cv = service.cash_view(self.c, self.pt)
+        self.assertEqual((cv["opening"]["counted"], cv["opening"]["target"], cv["state"]["float"]), (4900, 5000, 4900))
+        with self.assertRaises(PosError):
+            self.open()                                                              # 不能覆寫
+        with self.assertRaises(PosError):
+            service.correct_open(self.c, self.pt, 5000, FIVE_THOUSAND, "", True)     # 工讀生不能修改
+        service.correct_open(self.c, self.boss, 5000, FIVE_THOUSAND, "少點一張百元", True)
+        cv = service.cash_view(self.c, self.pt)
+        self.assertEqual((cv["opening"]["counted"], cv["opening"]["note"]), (5000, "少點一張百元"))
+        self.assertEqual(self.c.execute("select count(*) from cash_counts where kind = 'OPEN'").fetchone()[0], 1)   # 直接改，不留版本
+        self.assertTrue(self.c.execute("select 1 from op_log where text like '修改開帳：清點 4900 → 5000%'").fetchone())
+        self.assertEqual(service.day_view(self.c)["day"]["float"], 5000)
+        self.assertEqual(service.landing_page(self.c), "/checkout.html")
+        self.assertEqual(service.cash_view(self.c, self.pt)["default_target"], 5000)
+
+    def test_after_midnight_counts_as_opening_day(self):
+        self.clock("2026-11-24T18:00")
+        self.open()
+        self.clock("2026-11-25T00:20")
+        r = self.sell(self.pt, "20000010")
+        self.assertEqual(r["id"], "20261124-0001")
+        self.assertEqual(service.transaction_payload(self.c, r["id"])["business_date"], "2026-11-24")
+        self.clock("2026-11-25T00:30")                                         # 過了換日時間（預設 00:30）還沒日結
+        with self.assertRaises(PosError) as ctx:
+            service.add_product(self.c, self.pt, barcode="20000010")
+        self.assertEqual(ctx.exception.code, "OVERDUE")
+        with self.assertRaises(PosError):
+            self.open()                                                        # 先日結才能開新的一天
+        service.update_day(self.c, self.pt, {"denoms": {"1000": 5, "10": 2}})
+        self.assertEqual(service.close_day(self.c, self.pt), "2026-11-24")
+        self.open()
+        self.assertEqual(service.business_date(self.c), "2026-11-25")
+        self.assertEqual(self.sell(self.pt, "20000010")["id"], "20261125-0001")
+
+    def test_closed_day_shown_until_cutoff(self):
+        self.clock("2026-11-24T18:00")
+        self.open()
+        self.clock("2026-11-25T00:10")
+        service.close_day(self.c, self.pt)
+        st = service.day_state(self.c)
+        self.assertEqual((st["business_date"], st["closed"]), ("2026-11-24", True))
+        with self.assertRaises(PosError):
+            self.open()
+        service.reopen_day(self.c, self.boss, "漏記一筆支出")                  # 換日前可以更正
+        service.close_day(self.c, self.pt)
+        self.clock("2026-11-25T09:00")
+        st = service.day_state(self.c)
+        self.assertEqual((st["business_date"], st["opened"]), ("2026-11-25", False))
+
+
+class CheckoutFlowTest(FlowBase):
+    def setUp(self):
+        super().setUp()
+        self.open()
+
+
+    def test_scan_price_and_complete(self):
+        bao = self.c.execute("select barcode from products where name = '寶礦力'").fetchone()[0]
+        r = self.sell(self.pt, bao, bao, received=100)
+        self.assertEqual((r["id"], r["change"]), ("20261124-0001", 50))     # 特價 25 × 2
+        t = service.transaction_payload(self.c, r["id"])
+        self.assertEqual((t["status"], t["total"], t["lines"][0]["label"], t["shift_no"]), ("DONE", 50, "午後寶礦力特價", 1))
+
+
+    def test_unknown_barcode_then_create_on_the_spot(self):
+        with self.assertRaises(PosError) as ctx:
+            service.add_product(self.c, self.pt, barcode="ABC-123")
+        self.assertEqual(ctx.exception.code, "UNKNOWN_BARCODE")
+        with self.assertRaises(PosError):
+            service.create_product(self.c, self.pt, "ABC-123", "運動襪", "goods", 120)   # 工讀生預設不能建檔
+        service.create_product(self.c, self.clerk, "ABC-123", "運動襪", "goods", 120)   # 店員可以
+        self.assertEqual(service.add_product(self.c, self.pt, barcode="ABC-123"), "運動襪")
+
+
+    def test_override_price_logged(self):
+        service.add_product(self.c, self.pt, barcode="20000007")                # 冰鎮紅茶 25
+        line_id = service.cart_view(self.c, self.pt)["lines"][0]["id"]
+        with self.assertRaises(PosError):
+            service.set_line_price(self.c, self.pt, line_id, 20, "")             # 要原因
+        with self.assertRaises(PosError):
+            service.set_line_price(self.c, self.pt, line_id, 30, "x")            # 不能高於原價
+        service.set_line_price(self.c, self.pt, line_id, 20, "老闆同意")
+        service.lock(self.c, self.pt)
+        r = service.complete(self.c, self.pt, "現金", 20, True)
+        t = service.transaction_payload(self.c, r["id"])
+        self.assertEqual((t["total"], t["lines"][0]["final"]), (20, 20))
+        log = self.c.execute("select type, text from op_log where type = '人工改價'").fetchone()
+        self.assertIn("25 → 20", log["text"])
+        self.assertEqual(service.day_view(self.c)["summary"]["override_discount"], 5)
+
+
+    def test_complete_twice_charges_once(self):
+        self.sell(self.pt, "20000010")
+        with self.assertRaises(PosError):
+            service.complete(self.c, self.pt, "現金", 100, True)
+        self.assertEqual(self.c.execute("select count(*) from transactions where status = 'DONE'").fetchone()[0], 1)
+
+
+    def test_parking_is_collected_not_discount(self):
+        service.add_product(self.c, self.pt, barcode="20000010")                # 可樂 20
+        service.set_parking(self.c, self.pt, 4)                                 # 4 小時也只收 90
+        tot = service.cart_view(self.c, self.pt)["totals"]
+        self.assertEqual((tot["parking"], tot["total"]), (90, 110))
+        service.lock(self.c, self.pt)
+        service.complete(self.c, self.pt, "現金", 110, True)
+        s = service.day_view(self.c)["summary"]
+        self.assertEqual((s["parking"], s["usage"], s["actual"]), (90, 20, 110))  # 停車不算館方營收，但算實際收款
+        self.assertEqual(s["reconcile"], s["actual"])
+
+
+    def test_stringing_and_free_play(self):
+        bg65 = self.c.execute("select barcode from products where name = '穿線 BG65'").fetchone()[0]
+        play = self.c.execute("select barcode from products where name = '暢打 單時段（每人）'").fetchone()[0]
+        top = self.c.execute("select barcode from products where name = '暢打 補全天（下午已付）'").fetchone()[0]
+        rush = self.c.execute("select barcode from products where name = '穿線急件加價'").fetchone()[0]
+        self.sell(self.pt, bg65, play, rush)
+        self.sell(self.pt, top, method="轉帳")
+        s = service.day_view(self.c)["summary"]
+        self.assertEqual((s["agency"], s["stringer"]), (50, 370))               # 館方 50，師傅 270＋急件 100
+        self.assertEqual((s["event"], s["other_total"]), (150, 150))            # 暢打記活動／其他收入
+        self.assertEqual(s["reconcile"], s["actual"])
+        service.add_product(self.c, self.pt, barcode=bg65)
+        line_id = service.cart_view(self.c, self.pt)["lines"][0]["id"]
+        with self.assertRaises(PosError):
+            service.set_line_price(self.c, self.pt, line_id, 300, "熟客")        # 有師傅代收的不能改價
+
+
+    def test_court_barcode_qty_and_parking_code(self):
+        court = db.court_barcode(2)                                           # 平日尖峰 450
+        parking = service.get_setting(self.c, "parking_code")
+        self.assertEqual(service.add_product(self.c, self.pt, barcode=court), "場租 平日尖峰（每小時）")
+        line_id = service.cart_view(self.c, self.pt)["lines"][0]["id"]
+        service.set_qty(self.c, self.pt, line_id, 3)
+        self.assertIn("共 1 小時", service.add_product(self.c, self.pt, barcode=parking))
+        service.add_product(self.c, self.pt, barcode=parking)
+        tot = service.cart_view(self.c, self.pt)["totals"]
+        self.assertEqual((tot["gross"], tot["parking"], tot["total"]), (1350, 60, 1410))
+        service.lock(self.c, self.pt)
+        r = service.complete(self.c, self.pt, "轉帳", None, True)
+        s = service.day_view(self.c)["summary"]
+        self.assertEqual((s["court_general"], s["parking"]), (1350, 60))
+        self.assertEqual(service.transaction_payload(self.c, r["id"])["parking_amount"], 60)
+        with self.assertRaises(PosError):
+            service.create_product(self.c, self.boss, parking, "亂建", "goods", 1)    # 折抵碼不能當商品
+
+
+    def test_manual_discount_with_limit(self):
+        service.add_product(self.c, self.pt, barcode=db.court_barcode(1))          # 350
+        service.add_product(self.c, self.pt, barcode="20000031")                   # 方案 3150 不能折
+        with self.assertRaises(PosError):
+            service.set_manual(self.c, self.pt, 400, "預約已付")
+        service.set_manual(self.c, self.pt, 350, "預約已付")
+        service.lock(self.c, self.pt)
+        r = service.complete(self.c, self.pt, "現金", 3150, True)
+        t = service.transaction_payload(self.c, r["id"])
+        self.assertEqual((t["total"], t["manual_amount"], t["manual_by"]), (3150, 350, "小明"))
+        self.assertIsNotNone(self.c.execute("select 1 from op_log where type = '手動折抵'").fetchone())
+
+
+    def test_void_needs_permission_and_keeps_record(self):
+        r = self.sell(self.pt, "20000010")
+        with self.assertRaises(PosError):
+            service.void(self.c, self.pt, r["id"], "刷錯")
+        with self.assertRaises(PosError):
+            service.void(self.c, self.boss, r["id"], "  ")                        # 一定要有原因
+        service.void(self.c, self.boss, r["id"], "刷錯")
+        t = service.transaction_payload(self.c, r["id"])
+        self.assertEqual((t["status"], t["void_reason"]), ("VOIDED", "刷錯"))
+        self.assertIn("原因：刷錯", self.c.execute("select text from op_log where type = '作廢退款'").fetchone()[0])
+        self.assertEqual(service.day_view(self.c)["summary"]["drink"], 0)
+
+
+    def test_day_summary_machines_not_in_drawer(self):
+        self.sell(self.pt, "20000010")                              # 可樂 20 現金
+        self.sell(self.pt, "20000031", method="轉帳")                # 個人 10 小時包 3150 預收
+        service.update_day(self.c, self.pt, {"coin": {"1": {"light": 2, "ac": 4}}, "claw": 50, "machine_taken_by": "老闆",
+                                             "bank": 1000, "denoms": {"1000": 3, "500": 1, "100": 3, "10": 4}})
+        service.add_expense(self.c, self.pt, "耗材", 180, "")
+        service.add_expense(self.c, self.pt, "進貨", 500, "匯款", "轉帳")      # 非現金支出不扣抽屜
+        s = service.day_view(self.c)["summary"]
+        self.assertEqual(s["reconcile"], s["actual"])
+        self.assertEqual((s["coin"], s["machine"]), (300, 350))                 # 投幣機填次數：(2+4)×50
+        self.assertEqual(s["actual"], 20 + 3150)                                # 實際收款＝現金＋非現金，不含投幣機、娃娃機
+        self.assertEqual(s["expected"], 5000 + 20 - 180 - 1000)     # 投幣機、娃娃機不算抽屜現金；轉帳支出不扣
+        self.assertEqual((s["expenses"], s["cash_expenses"]), (680, 180))
+        self.assertEqual(s["diff"], 3840 - s["expected"])
+        service.close_day(self.c, self.pt)
+        with self.assertRaises(PosError):
+            service.add_product(self.c, self.pt, barcode="20000010")
+        with self.assertRaises(PosError):
+            service.reopen_day(self.c, self.pt, "點錯")                   # 工讀生沒有日結更正權限
+        service.reopen_day(self.c, self.boss, "點錯")
+        self.assertFalse(service.day_state(self.c)["closed"])
+
+
+    def test_ids_are_continuous_and_cancel_keeps_number(self):
+        self.sell(self.pt, "20000010")
+        service.add_product(self.c, self.pt, barcode="20000010")
+        service.cancel_draft(self.c, self.pt)
+        r = self.sell(self.pt, "20000010")
+        ids = [x[0] for x in self.c.execute("select id from transactions order by id")]
+        self.assertEqual(ids, ["20261124-0001", "20261124-0002", "20261124-0003"])
+        self.assertEqual(r["id"], "20261124-0003")
+
+
+    def test_permissions_matrix(self):
+        self.assertFalse(service.can(self.c, self.pt, "VOID"))
+        with self.assertRaises(PosError):
+            service.set_permissions(self.c, self.clerk, {})
+        matrix = service.permissions_view(self.c)["matrix"]
+        matrix["工讀生"] = matrix["工讀生"] + ["VOID"]
+        service.set_permissions(self.c, self.boss, matrix)
+        self.assertTrue(service.can(self.c, self.pt, "VOID"))
+        self.assertTrue(service.can(self.c, {"role": "開發者"}, "MANAGE_USERS"))
+        with self.assertRaises(PosError):
+            service.update_staff(self.c, self.boss, 1, active=False)        # 不能停用自己
+        with self.assertRaises(PosError):
+            service.create_staff(self.c, {"id": 9, "name": "店長甲", "role": "店長"}, "x", "老闆", "1234")
+
+
+class UpgradeTest(FlowBase):
+    def test_old_database_upgrades_without_losing_data(self):
+        path = os.path.join(self.tmp, "old.sqlite")
+        conn = db.connect(path)
+        conn.executescript("""
+            create table staff (id integer primary key, name text not null unique, role text not null check (role in ('店長','工讀生')),
+              pin_hash text not null, active integer not null default 1, created_at text not null);
+            create table products (id integer primary key, barcode text not null unique, name text not null,
+              category text not null check (category in ('drink','goods','plan','agency')),
+              price integer not null check (price >= 0), active integer not null default 1, updated_at text not null);
+            create table promotions (id integer primary key, name text not null, product_id integer not null references products(id),
+              price integer not null check (price >= 0), date_from text not null, date_to text not null,
+              dows text, time_start text, time_end text, ended_at text, created_by text not null, created_at text not null);
+            create table transaction_lines (id integer primary key);
+            create table business_days (business_date text primary key);
+            insert into staff values (1, '老王', '店長', 'x:y', 1, '2026-11-01 08:00'), (2, '小李', '工讀生', 'x:y', 1, '2026-11-02 08:00');
+            insert into products values (1, '111', '可樂', 'drink', 20, 1, '2026-11-01 08:00');
+            insert into promotions values (1, '可樂特價', 1, 15, '2026-11-01', '2026-11-30', null, null, null, null, '老王', '2026-11-01 08:00');
+        """)
+        db.init(conn, "2026-11-24 08:00")
+        self.assertEqual([tuple(r) for r in conn.execute("select name, role from staff order by id")], [("老王", "老闆"), ("小李", "工讀生")])
+        self.assertEqual(conn.execute("select count(*) from products where category = 'court'").fetchone()[0], 3)
+        promo = service._promos(conn)[0]
+        self.assertEqual((promo["kind"], promo["product_ids"], promo["price"]), ("PRICE", [1], 15))
+        cols = {r["name"] for r in conn.execute("pragma table_info(transaction_lines)")}
+        self.assertTrue({"override_price", "override_reason", "override_by"} <= cols)
+        db.init(conn, "2026-11-24 08:00")                                     # 重跑不會出事
+        self.assertEqual(conn.execute("select count(*) from products").fetchone()[0], 4 + len(db.SEED_V2) + len(db.SEED_V3))   # 舊商品＋3 場租＋暢打、穿線、急件
+        conn.close()

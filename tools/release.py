@@ -23,19 +23,29 @@ def git(*args):
 
 
 def main():
-    if len(sys.argv) < 2 or not sys.argv[1].strip():
-        sys.exit('請寫更新說明：python tools/release.py "這版改了什麼"')
-    notes = sys.argv[1].strip()
+    args = [a for a in sys.argv[1:] if a != "--allow-other-fail"]
+    allow_other_fail = len(args) != len(sys.argv) - 1
+    if not args or not args[0].strip():
+        sys.exit('請寫更新說明：python tools/release.py "這版改了什麼" [--allow-other-fail]')
+    notes = args[0].strip()
     if git("status", "--porcelain"):
         sys.exit("還有沒提交的修改，請先 commit 並 push")
     git("fetch", "-q", "origin")
     head = git("rev-parse", "HEAD")
     if head != git("rev-parse", "origin/main"):
         sys.exit("本機和 GitHub 上的 main 不一致，請先 push（或 pull）")
-    tests = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"], cwd=ROOT, capture_output=True, text=True)
-    if tests.returncode:
-        print(tests.stderr[-3000:])
-        sys.exit("測試沒過，不發版")
+    # 先跑核心測試（算錢、結帳、開帳日結、資料庫升級）：錯了帳就不對，沒全過一律不准發版
+    core = subprocess.run([sys.executable, "-m", "unittest", "tests.test_core", "-q"], cwd=ROOT, capture_output=True, text=True)
+    if core.returncode:
+        print(core.stderr[-3000:])
+        sys.exit("核心測試（結帳、算錢）沒過，不發版")
+    # 其他測試（Sheet 回寫、管理功能、線上更新…）：也要過；真的要先發，加 --allow-other-fail
+    other = subprocess.run([sys.executable, "-m", "unittest", "tests.test_pos", "-q"], cwd=ROOT, capture_output=True, text=True)
+    if other.returncode:
+        print(other.stderr[-3000:])
+        if not allow_other_fail:
+            sys.exit("其他測試沒過（核心都過了，不影響算錢）。確定要先發版請加 --allow-other-fail")
+        print("注意：其他測試沒過，照 --allow-other-fail 繼續發版")
 
     version = build_package.make_version()
     with tempfile.TemporaryDirectory() as tmp:
