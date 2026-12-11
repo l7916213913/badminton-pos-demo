@@ -172,10 +172,50 @@ flowchart TD
 | `tools/` | 背景啟動、系統匣圖示、發布新版等工具 |
 | `tests/` | 自動測試 |
 
-## 測試
+## 品質把關
 
+收銀系統最怕算錯錢，所以測試分兩級，發版工具會自動把關：
+
+```mermaid
+flowchart LR
+    A["改程式"] --> C{"核心測試 36 個<br>算錢、結帳、開帳日結、資料庫升級"}
+    C -->|"沒全過"| X["停：一律不准發版"]
+    C -->|"全過"| O{"其他測試 33 個<br>Sheet 回寫、線上更新、管理功能"}
+    O -->|"沒全過"| Y["停：確認不影響算錢<br>才可加 --allow-other-fail"]
+    O -->|"全過"| P["打包＋SHA-256"] --> R["GitHub Release"]
+    R --> U["店裡 POS 下載、比對 SHA-256<br>不符就不更新；更新前先備份，可還原"]
 ```
-py -3 -m unittest discover -s tests -t .
+
+- **69 個自動測試**：只用 Python 標準函式庫，每個測試用獨立的暫存資料庫，Google Sheet 與 GitHub 都用假的回應，不碰真資料。每個測試在測什麼見 [docs/TESTS.md](docs/TESTS.md)。
+- **實際執行到的程式行數**（`py -3 tools/coverage_report.py` 量的，不用另外裝套件）：
+
+| 檔案 | 內容 | 核心測試 | 全部測試 |
+| --- | --- | ---: | ---: |
+| `pricing.py` | 價格、折扣、組合、日結計算 | 96% | 96% |
+| `db.py` | 資料表、升級 | 93% | 98% |
+| `service.py` | 結帳、作廢、開帳日結、權限 | 64% | 82% |
+| `sheet_sync.py` | Google Sheet 回寫 | 16% | 75% |
+| `updater.py` | 線上更新 | 18% | 71% |
+| `backup.py`、`xlsx.py` | 備份、Excel 匯入 | — | 77%、83% |
+| `app.py` | HTTP 轉接層 | 0% | 0% |
+| **合計** | | **49%** | **72%** |
+
+  `app.py` 只把網址轉給 `service.py`，沒有自動測試；這層靠瀏覽器實測與[線上展示版](https://l7916213913.github.io/badminton-pos-demo/)（展示版就是在瀏覽器裡跑同一份 `service.py`）。
+
+- **程式碼關係圖**：用 [graphify](https://github.com/safishamsi/graphify) 從原始碼靜態分析產生（[互動版](https://l7916213913.github.io/badminton-pos-demo/graph/)、[分析報告](docs/graph/GRAPH_REPORT.md)）：26 個程式檔、485 個節點、1,249 條關係。連結最多的幾個節點，正好是帳務安全的關卡：
+
+| 節點 | 關係數 | 代表什麼 |
+| --- | ---: | --- |
+| `PosError` | 66 | 擋下不合規的操作（沒開帳、超過折抵上限、權限不足…）都用同一種錯誤回報給櫃台 |
+| `tx()` | 50 | 每個寫入動作都包在交易裡：全部成功或全部不算，不會半套 |
+| `require()` | 30 | 權限檢查集中在一個地方，每個動作都先過這關 |
+| `log()` | 27 | 改價、作廢、日結更正等都留操作紀錄 |
+
+只跑核心或全部：
+
+```powershell
+py -3 -m unittest tests.test_core
+py -3 -m unittest discover -s tests
 ```
 
 ## 設計原則

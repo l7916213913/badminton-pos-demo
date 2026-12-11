@@ -1,0 +1,124 @@
+# 自動測試
+
+69 個測試，分兩級：
+
+| 級別 | 檔案 | 數量 | 範圍 | 沒過的後果 |
+| --- | --- | --- | --- | --- |
+| **核心** | `tests/test_core.py` | 36 | 算錢、結帳收款、開帳日結、資料庫升級 | **一律不准發版** |
+| 其他 | `tests/test_pos.py` | 33 | Google Sheet 回寫、管理功能、線上更新、資料遷移 | 預設不發版；確定不影響算錢時可加 `--allow-other-fail` |
+
+共用的測試資料（建好的資料庫、三位測試人員、假日期）在 `tests/fixtures.py`。測試只用 Python 標準函式庫，不連網路、不碰正式資料庫：每個測試開一個暫存 SQLite，Google Sheet 和 GitHub 都用假的回應代替。
+
+## 怎麼跑
+
+```powershell
+py -3 -m unittest tests.test_core          # 只跑核心（約 2 秒）
+py -3 -m unittest discover -s tests        # 全部（約 8 秒）
+```
+
+`tools/release.py` 發版前自動照這個順序跑：核心 → 其他。核心沒全過就停在那裡，不打包、不上傳。
+
+## 核心（36）
+
+**價格計算**（純函式，`server/pricing.py`）
+
+| 測試 | 確認的事 |
+| --- | --- |
+| category_and_multi_product_take_cheapest | 同一商品有好幾個折扣時取最便宜的 |
+| override_beats_promo | 手動改價優先於特價 |
+| parking_is_agency_added_to_total | 停車費是代收：加進應收、不受折抵上限 |
+| parse_percent_taiwan_style | 「8 折」「85 折」換算正確 |
+| percent_rounds_half_up | 打折後四捨五入到元 |
+| plan_and_agency_never_get_promo | 方案、代收不會被打折 |
+| promo_end_date_inclusive | 特價結束當天仍有效 |
+| promo_in_time_window | 限時特價只在指定星期與時段生效 |
+| stringing_pass_through | 穿線：館方 50，其餘歸師傅 |
+
+**組合優惠**
+
+| 測試 | 確認的事 |
+| --- | --- |
+| cheaper_of_promo_and_bundle_wins | 特價與組合二選一，取對客人便宜的 |
+| manual_limit_uses_net_amount | 議價上限以扣掉組合後的金額計 |
+| override_and_plan_lines_excluded | 改過價、方案品項不套組合 |
+| pair_same_price_only | 「兩件一組」只配同價商品 |
+| pair_second_item_percent_repeats | 第二件幾折可重複套用 |
+| period_and_unlimited_uses | 組合的期間與次數限制 |
+| set_needs_every_slot | 套組每項都買齊才成立 |
+| set_percent_victor_three_piece | 三件套整組打折 |
+| set_price | 套組固定價 |
+| bundle_end_to_end_accounting | 組合從結帳到日結入帳整段 |
+| unlock_recomputes_and_end_bundle | 取消鎖定後重算、結束組合 |
+
+**結帳收款**
+
+| 測試 | 確認的事 |
+| --- | --- |
+| scan_price_and_complete | 掃條碼 → 算價 → 收款找零 |
+| complete_twice_charges_once | 確認收款連按兩次只收一次 |
+| court_barcode_qty_and_parking_code | 場租條碼、數量、停車條碼 |
+| ids_are_continuous_and_cancel_keeps_number | 單號連續，取消的單號保留 |
+| manual_discount_with_limit | 議價折抵與上限 |
+| override_price_logged | 改價必填原因並留紀錄 |
+| parking_is_collected_not_discount | 停車費是代收，不是折扣 |
+| stringing_and_free_play | 穿線、暢打、急件的帳 |
+| unknown_barcode_then_create_on_the_spot | 不認識的條碼可當場建商品（看權限） |
+| void_needs_permission_and_keeps_record | 作廢要權限，紀錄保留 |
+| permissions_matrix | 各角色能做與不能做的事 |
+
+**開帳、日結、營業日**
+
+| 測試 | 確認的事 |
+| --- | --- |
+| must_open_with_confirmation | 沒開帳不能結帳 |
+| after_midnight_counts_as_opening_day | 過午夜仍算開帳那天 |
+| closed_day_shown_until_cutoff | 日結後到換日時間前不能再收款 |
+| day_summary_machines_not_in_drawer | 日結：投幣機、娃娃機的錢不算進抽屜 |
+
+**資料庫升級**
+
+| 測試 | 確認的事 |
+| --- | --- |
+| old_database_upgrades_without_losing_data | 舊版資料庫升級後資料一筆不少，重跑不出錯 |
+
+## 其他（33）
+
+| 範圍 | 測試 | 確認的事 |
+| --- | --- | --- |
+| Google Sheet 回寫 | every_finished_tx_queued_for_sheet | 每筆完成的交易都排進待送佇列 |
+| | sheet_flush_sends_retries_and_skips_unsupported | 送出、失敗重試、舊版 Sheet 程式先跳過 |
+| | day_payload_has_items_and_expenses | 日結資料、建月報表、可編輯版 |
+| | partner_hours_in_day_payload | 合作單位包場時數送到 Sheet |
+| Sheet 程式自動更新 | deployment_id_from_url | 從網址取出部署 ID |
+| | outdated_sheet_is_updated_and_report_rebuilt | 舊版自動更新並重建報表 |
+| | up_to_date_does_nothing | 已是最新版不動 |
+| | old_sheet_without_api_needs_manual_steps | 沒開 API 時改顯示手動步驟 |
+| | failed_push_is_reported_not_raised | 推送失敗只回報，不讓 POS 掛掉 |
+| | no_sheet_configured | 沒設定 Sheet 時不動作 |
+| 商品與人員 | delete_only_unused_products_and_staff | 沒用過的才能刪 |
+| | deleted_seed_products_do_not_come_back | 刪掉的預設品項不會跑回來 |
+| | import_products_all_or_nothing | 匯入有錯整批不匯 |
+| | xlsx_import / import_sample_xlsx_passes_check | 讀 Excel、範例檔可匯入 |
+| | promotion_percent_and_category_created | 建立折扣的權限與資料 |
+| 登入 | wrong_pin_locks_then_unlocks | 連錯 5 次鎖 5 分鐘，時間到解鎖 |
+| | correct_pin_resets_count_and_reset_pin_unlocks | 打對歸零、重設 PIN 立即解鎖 |
+| 發票 | invoice_fields / invoice_fields_kept_on_transaction | 載具、統編格式與保存 |
+| | reissue_preview | 補開發票的權限與預覽 |
+| 線上更新 | apply_then_rollback | 更新後可還原 |
+| | bad_packages_change_nothing | 壞掉或被改過的更新包什麼都不改 |
+| | check_and_header_only_for_admin | 只有管理者看得到更新 |
+| | dev_folder_refuses_apply | 開發資料夾拒絕套用 |
+| | token_cleanup / token_from_file_when_setting_empty | 金鑰清理與讀取 |
+| | version_compare | 版本號比大小 |
+| 遷移與維護 | old_manual_partner_products_migrated | 舊的手建合作單位品項自動轉換 |
+| | old_string_names_renamed_once | 線材名稱只改一次、不動手改過的 |
+| | backup_local_and_extra_folder | 備份到本機與指定資料夾 |
+| | feedback_validation | 問題回報內容檢查 |
+| 提示 | court_period_hint | 依時間標亮當下場租費率 |
+
+測試名稱省略了 `test_` 開頭；同一列有兩個名稱的是兩個測試。
+
+## 覆蓋率與關係圖
+
+- `py -3 tools/coverage_report.py`：量測試實際執行到 `server/` 的行數（只用標準函式庫），輸出核心／全部兩欄的表。2026-12-12：核心 49%、全部 72%；`pricing.py` 96%、`db.py` 98%；`app.py`（HTTP 轉接層）0%，靠瀏覽器實測。
+- [graph/GRAPH_REPORT.md](graph/GRAPH_REPORT.md)、[graph/graph.html](graph/graph.html)：graphify 從原始碼產生的關係圖與報告，只做程式碼結構分析（AST），沒有用 AI 模型（token 用量 0）；報告裡標 INFERRED 的 1% 關係是工具依程式結構推斷的。重新產生：用公開版的程式碼跑 `/graphify`，把 `graph.html`、`GRAPH_REPORT.md` 複製到這個資料夾。

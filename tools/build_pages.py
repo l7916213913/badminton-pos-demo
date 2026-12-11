@@ -39,6 +39,11 @@ def main():
     (out / "py" / "VERSION.txt").write_text("demo", encoding="ascii")
     (out / "py" / "files.json").write_text(json.dumps(files + ["VERSION.txt"]), encoding="utf-8")
 
+    graph = ROOT / "docs" / "graph" / "graph.html"   # 程式碼關係圖（graphify 產出），README 連到這裡
+    if graph.exists():
+        (out / "graph").mkdir()
+        shutil.copy2(graph, out / "graph" / "index.html")
+
     (out / "index.html").write_text(
         '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=./login.html">'
         '<a href="./login.html">進入展示版</a>', encoding="utf-8")
