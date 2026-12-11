@@ -42,7 +42,8 @@
   }
 
   function quickBar(locked) {
-    const items = courts().map(p => `<button type="button" data-pid="${p.id}" ${locked ? 'disabled' : ''}><span class="q-name">${esc(p.name.replace('場租 ', ''))}</span><span class="q-price">${money(p.price)}</span></button>`).join('');
+    const isNow = p => p.category === 'court' && cat.court_now && p.name.includes(cat.court_now);   // 現在這個時段的費率：標亮提示，不強制
+    const items = courts().map(p => `<button type="button" data-pid="${p.id}" ${locked ? 'disabled' : ''} class="${isNow(p) ? 'now' : ''}"><span class="q-name">${esc(p.name.replace('場租 ', ''))}${isNow(p) ? '<b class="q-now">現在</b>' : ''}</span><span class="q-price">${money(p.price)}</span></button>`).join('');
     const park = `<button type="button" class="parking" data-parkadd><span class="q-name">停車費 1 小時（代收）</span><span class="q-price">+${money(cart.parking_rate)}</span></button>`;
     const codes = ui.showCodes ? `<div class="codes">${courts().map(p => `<div class="codecard">${POS.ean13svg(p.barcode)}<b>${esc(p.name)}</b><span class="small num">${money(p.price)}</span></div>`).join('')}
         <div class="codecard">${POS.ean13svg(cart.parking_code)}<b>停車費（每小時，代收）</b><span class="small num">+${money(cart.parking_rate)}</span></div></div>

@@ -3,6 +3,7 @@
 每筆完成、作廢、取消與日結都會進佇列，寫入後立刻叫醒這個背景執行緒送出；
 送不出去就保留，每 30 秒重試，所以斷網也不會掉資料。
 """
+import contextlib
 import functools
 import json
 import re
@@ -47,9 +48,10 @@ def test_connection(endpoint, token, sheet_url):
     return call_sheet(endpoint, {"token": token, "sheetUrl": sheet_url, "action": "ping"})
 
 
-def build_report(conn, month):
+def build_report(conn, month, editable=False):
     """設定頁「建立月報表」：在 Sheet 建好館方格式的月總表與 1日～31日（只放公式），
-    並把這個月每天的日結重送一次，舊的日結也補上品項、支出明細等報表要用的欄位。"""
+    並把這個月每天的日結重送一次，舊的日結也補上品項、支出明細等報表要用的欄位。
+    editable：另外產生一份只有數字的可編輯版新檔（館方手改用），回傳它的網址。"""
     endpoint, token, sheet_url = config(conn)
     if not (endpoint and token and sheet_url):
         raise service.PosError("請先設定 Google Sheet")
@@ -59,16 +61,28 @@ def build_report(conn, month):
         days = [r[0] for r in conn.execute("select business_date from business_days where business_date like ?", (month + "-%",))]
         for d in days:
             service.enqueue_day(conn, d)
-    kick()
+    data = {"month": month}
+    if editable:
+        flush(conn, contextlib.nullcontext(), limit=500)   # 可編輯版是當下數字的快照：日結要先送到 Sheet
+        data["editable"] = True
+    else:
+        kick()
     try:
-        call_sheet(endpoint, {"token": token, "sheetUrl": sheet_url, "action": "buildReport", "data": {"month": month}}, timeout=300)
+        r = call_sheet(endpoint, {"token": token, "sheetUrl": sheet_url, "action": "buildReport", "data": data}, timeout=300)
     except RuntimeError as exc:
         if "不支援的動作" in str(exc):
             raise service.PosError("Apps Script 還是舊版，請先貼上新版 Code.gs 並重新部署", 409)
         raise service.PosError(f"建立月報表失敗：{exc}", 502)
     except (urllib.error.URLError, ValueError, TimeoutError, OSError) as exc:
         raise service.PosError(f"連不到 Apps Script：{exc}", 502)
-    return {"ok": True, "month": month, "days": len(days)}
+    out = {"ok": True, "month": month, "days": len(days)}
+    if editable:
+        if not (isinstance(r, dict) and str(r.get("editableUrl", "")).startswith("https://docs.google.com/")):
+            raise service.PosError("Sheet 程式還是舊版，不會產生可編輯版；請到下面「Sheet 程式」按「檢查」更新後再試", 409)
+        out["editable"] = {"month": month, "url": r["editableUrl"], "name": r.get("editableName", ""), "at": service.stamp(conn)}
+        with service.tx(conn):
+            service.set_setting(conn, "sheet_editable", json.dumps(out["editable"], ensure_ascii=False))
+    return out
 
 
 # ---------- Sheet 程式（Code.gs）自動更新 ----------

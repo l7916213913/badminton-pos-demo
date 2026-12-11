@@ -216,7 +216,7 @@ def update_staff(conn, staff, staff_id, role=None, active=None, pin=None):
             log(conn, staff, "員工與權限", f"「{row['name']}」{'恢復使用' if active else '停用'}")
         if pin:
             _valid_pin(pin)
-            conn.execute("update staff set pin_hash = ? where id = ?", (_hash_pin(pin), staff_id))
+            conn.execute("update staff set pin_hash = ?, failed_pins = 0, locked_until = null where id = ?", (_hash_pin(pin), staff_id))
             conn.execute("delete from sessions where staff_id = ?", (staff_id,))
             log(conn, staff, "員工與權限", f"重設「{row['name']}」的 PIN")
 
@@ -271,10 +271,34 @@ def _new_session(conn, staff_id):
     return token
 
 
+PIN_MAX_TRIES = 5      # 連續打錯幾次就鎖
+PIN_LOCK_MINUTES = 5   # 鎖多久
+
+
 def _verify(conn, staff_id, pin):
     row = conn.execute("select * from staff where id = ? and active = 1", (staff_id,)).fetchone()
-    if not row or not _check_pin(str(pin or ""), row["pin_hash"]):
+    if not row:
         raise PosError("名稱或 PIN 不對", 401)
+    t = now(conn)
+    until = row["locked_until"]
+    if until and t.strftime("%Y-%m-%d %H:%M") < until:
+        raise PosError(f"PIN 錯太多次，先鎖住到 {until[11:16]}。急用請店長以上幫忙重設 PIN。", 429)
+    if not _check_pin(str(pin or ""), row["pin_hash"]):
+        tries = row["failed_pins"] + 1
+        with tx(conn):
+            if tries >= PIN_MAX_TRIES:
+                lock_to = (t + timedelta(minutes=PIN_LOCK_MINUTES)).strftime("%Y-%m-%d %H:%M")
+                conn.execute("update staff set failed_pins = 0, locked_until = ? where id = ?", (lock_to, row["id"]))
+                log(conn, {"id": row["id"], "name": row["name"], "role": row["role"]}, "員工與權限",
+                    f"「{row['name']}」PIN 連續錯 {PIN_MAX_TRIES} 次，鎖 {PIN_LOCK_MINUTES} 分鐘")
+            else:
+                conn.execute("update staff set failed_pins = ? where id = ?", (tries, row["id"]))
+        if tries >= PIN_MAX_TRIES:
+            raise PosError(f"PIN 連續錯 {PIN_MAX_TRIES} 次，先鎖 {PIN_LOCK_MINUTES} 分鐘。急用請店長以上幫忙重設 PIN。", 429)
+        raise PosError(f"PIN 不對（再錯 {PIN_MAX_TRIES - tries} 次會鎖 {PIN_LOCK_MINUTES} 分鐘）", 401)
+    if row["failed_pins"] or until:
+        with tx(conn):
+            conn.execute("update staff set failed_pins = 0, locked_until = null where id = ?", (row["id"],))
     return row
 
 
@@ -508,6 +532,17 @@ def _bundle_desc(b, names):
     return f"{items}：{how}"
 
 
+def court_period(when):
+    """結帳頁標亮「現在這個時段」的場租費率（只是提示，店員還是自己選）。國定假日系統不知道，要店員自己看。"""
+    if when.weekday() >= 5:
+        return "假日"
+    if when.hour >= 18:
+        return "平日尖峰"
+    if when.hour >= 8:
+        return "平日離峰"
+    return None
+
+
 def catalog(conn):
     when = now(conn)
     products = [dict(r) for r in conn.execute("select * from products order by category, id")]
@@ -529,7 +564,7 @@ def catalog(conn):
                                 kind_label=BUNDLE_KINDS[b["kind"]]))
     return {"products": products, "promotions": promo_view, "bundles": bundle_view, "parking_rate": pricing.PARKING_RATE,
             "parking_max": pricing.PARKING_MAX, "courts": pricing.COURTS,
-            "parking_code": get_setting(conn, "parking_code"), "categories": CAT_NAMES}
+            "parking_code": get_setting(conn, "parking_code"), "categories": CAT_NAMES, "court_now": court_period(when)}
 
 
 CATEGORY_NAMES = {"飲料食品": "drink", "飲料": "drink", "食品": "drink", "商品": "goods", "服務": "goods", "場租": "court",
@@ -1434,7 +1469,8 @@ def sync_status(conn):
             "last_error": last_err["last_error"] if last_err else None,
             "configured": bool(get_setting(conn, "sheet_endpoint") and get_setting(conn, "sheet_token") and get_setting(conn, "sheet_url")),
             "sheet_url": get_setting(conn, "sheet_url"), "endpoint_set": bool(get_setting(conn, "sheet_endpoint")),
-            "code": json.loads(get_setting(conn, "sheet_code") or "null"), "code_local": _code_local_version()}
+            "code": json.loads(get_setting(conn, "sheet_code") or "null"), "code_local": _code_local_version(),
+            "editable": json.loads(get_setting(conn, "sheet_editable") or "null")}
 
 
 def _code_local_version():

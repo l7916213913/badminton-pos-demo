@@ -213,6 +213,8 @@ MIGRATIONS = [   # 舊資料庫補欄位；只加不刪，舊資料保留
     ("transactions", "void_reason", "text"),
     ("products", "partner", "text"),   # 合作單位包場：單位名稱（例：甲醫院）；一般商品是 null
     ("products", "note", "text"),      # 合作單位談的條件、合約期間
+    ("staff", "failed_pins", "integer not null default 0"),   # PIN 連續打錯次數
+    ("staff", "locked_until", "text"),                        # 打錯太多次：這個時間以前不能登入
 ]
 
 # 2026-12 新增的固定品項（館方回覆）：暢打條碼記「活動／其他收入」；穿線館方每支只收 50，其餘是師傅的代收。

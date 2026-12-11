@@ -324,7 +324,11 @@
       <p class="small muted">在這份 Sheet 建好「月總表」和「1日～31日」，版面照館方每日結帳表，數字由公式從 POS 分頁自動帶入（日結後才有）。
         要看別的月份，直接改月總表的 B2；固定品項可以在「報表品項」分頁調整後再按一次。</p>
       <div class="row"><input id="reportMonth" type="month" value="${new Date().toISOString().slice(0, 7)}" aria-label="報表月份">
-        <button type="button" data-report>建立／更新月報表</button></div>
+        <button type="button" data-report>建立／更新月報表</button>
+        <button type="button" data-report data-editable>產生可編輯版（純數字）</button></div>
+      <p class="small muted">「可編輯版」會另外開一個新的 Google Sheet 檔，把這個月的月總表和每日頁<b>只貼上數字</b>（像選擇性貼上→僅值），沒有公式，可以直接手改，例如補時數方案、會員的數字。
+        改了不會影響 POS 和原本的月報表；每按一次產生一份新的，舊的不會被蓋掉。原本的月報表維持公式版，當檢視用。</p>
+      ${sync.editable ? `<p class="small">最近一份可編輯版（${esc(sync.editable.month)}，${esc(String(sync.editable.at).slice(5, 16))} 產生）：<a href="${esc(sync.editable.url)}" target="_blank" rel="noopener">${esc(sync.editable.name || '開啟')}</a></p>` : ''}
       ${codeBlock(sync)}` : ''}
       <p class="small muted">換表時要先測試成功才會切換，舊表不會被刪改；切換後會把這個營業日的交易重送到新表。設定步驟看 <a href="/sheet-guide.html" target="_blank" rel="noopener">Google Sheet 設定教學（開新分頁）</a>。</p></section>`;
   }
@@ -513,9 +517,13 @@
     else if ('updrollback' in d) run(async () => updAction('/api/update/rollback', `確定還原成上一版 ${upd.rollback}？\n\n資料庫不會還原（新增的欄位留著不影響舊版），會重新啟動 POS。`));
     else if ('retry' in d) run(async () => { await api('/api/sync/retry', {}); setTimeout(load, 2500); toast('已要求重送'); });
     else if ('report' in d) run(async () => {
-      b.disabled = true; b.textContent = '建立中（約 1 分鐘）…';
-      try { const r = await api('/api/sheet/report', { month: val('reportMonth') }); toast(`已建立 ${r.month} 月報表，並重送 ${r.days} 天的日結`); }
-      finally { b.disabled = false; b.textContent = '建立／更新月報表'; }
+      const editable = 'editable' in d, label = b.textContent;
+      b.disabled = true; b.textContent = editable ? '產生中（約 1～3 分鐘）…' : '建立中（約 1 分鐘）…';
+      try {
+        const r = await api('/api/sheet/report', { month: val('reportMonth'), editable });
+        if (editable) { await load(); toast(`已產生 ${r.month} 可編輯版，連結在「最近一份可編輯版」`); }
+        else toast(`已建立 ${r.month} 月報表，並重送 ${r.days} 天的日結`);
+      } finally { b.disabled = false; b.textContent = label; }
     });
     else if ('codecheck' in d) run(async () => {
       b.disabled = true; b.textContent = '檢查中（更新的話約 1～2 分鐘）…';

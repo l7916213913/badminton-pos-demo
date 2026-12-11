@@ -97,6 +97,8 @@ button.small{min-height:34px;padding:4px 10px}
 .quick button .q-name{font-size:13px}
 .quick button .q-price{font-family:var(--font-num);font-size:15px}
 .quick button.parking{border-style:dashed}
+.quick button.now{border:2px solid var(--court);background:var(--court-soft)}
+.quick .q-now{margin-left:6px;padding:0 6px;border-radius:8px;background:var(--court);color:var(--court-ink);font-size:11px;font-weight:600}
 .codes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:10px}
 .codecard{border:1px solid var(--line);border-radius:6px;padding:12px 14px 10px;background:#fff;text-align:center;display:flex;flex-direction:column;align-items:center;gap:4px}
 .codecard svg{width:100%;max-width:320px;height:auto}

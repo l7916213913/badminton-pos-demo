@@ -10,7 +10,7 @@
  * 需要部署者開啟「Google Apps Script API」，並用新版 appsscript.json 授權過一次。
  * 改了這支程式就把 CODE_VERSION 加 1，POS 才知道 Sheet 上的是舊版。
  */
-var CODE_VERSION = 2;
+var CODE_VERSION = 3;
 var TX_HEADERS = ['單號', '營業日', '狀態', '完成時間', '付款方式', '應收', '品項小計', '議價折抵', '折扣原因', '停車代收', '會員', '收銀員', '作廢時間', '作廢人', '更新時間', '組合折扣', '套用組合', '作廢原因'];
 // POS停車：停車費是幫停車場代收（每小時 30、最多 90），月底整筆繳給停車場。欄位之後照館方停車表再對。
 var PARKING_HEADERS = ['單號', '營業日', '完成時間', '停車時數', '停車費', '狀態', '收銀員', '更新時間'];
@@ -279,7 +279,34 @@ function buildReport_(ss, data) {
   buildSummary_(sheets[0], month);
   for (var d = 1; d <= 31; d++) buildDay_(sheets[d], d, cfg);
   ss.setActiveSheet(sheets[0]);
-  return { ok: true, month: month };
+  if (!data.editable) return { ok: true, month: month };
+  var ed = editableCopy_(ss, month);
+  return { ok: true, month: month, editableUrl: ed.getUrl(), editableName: ed.getName() };
+}
+
+// 可編輯版：另開一個新檔，把月總表和這個月每天的分頁「只貼上值」（像選擇性貼上→僅值），
+// 沒有公式、可以手改。時數方案和會員還沒接進來之前，館方在這份補數字。
+// 每按一次就產生一個新檔（檔名有產生時間），舊檔不會被蓋掉，手改的內容不會不見。
+function editableCopy_(ss, month) {
+  SpreadsheetApp.flush();
+  var y = +month.slice(0, 4), m = +month.slice(5, 7), days = new Date(y, m, 0).getDate();
+  var stamp = Utilities.formatDate(new Date(), 'Asia/Taipei', 'MM/dd HH:mm');
+  var dest = SpreadsheetApp.create(ss.getName() + '｜' + month + ' 月報表 可編輯版（' + stamp + ' 產生）');
+  var blank = dest.getSheets()[0];
+  var names = ['月總表'];
+  for (var n = 1; n <= days; n++) names.push(n + '日');
+  names.forEach(function (name) {
+    var src = ss.getSheetByName(name);
+    var rg = src.getDataRange(), values = rg.getValues();
+    var c = src.copyTo(dest).setName(name);
+    c.getRange(1, 1, values.length, values[0].length).setValues(values);   // 公式換成當下的值
+    c.getDataRange().clearDataValidations();
+  });
+  dest.deleteSheet(blank);
+  var sum = dest.getSheetByName('月總表');
+  sum.getRange('C2').setValue('可編輯版：' + stamp + ' 從 POS 月報表產生的數字，可以直接手改；改了不會影響 POS 和原本的月報表。');
+  try { ss.getEditors().forEach(function (u) { dest.addEditor(u.getEmail()); }); } catch (e) { }   // 原本能編輯月報表的人也能改這份
+  return dest;
 }
 
 function isReport_(sh) {

@@ -120,6 +120,48 @@ class FlowBase(unittest.TestCase):
         return service.complete(self.c, staff, method, received if received is not None else total, True, invoice_info)
 
 
+class PinLockTest(FlowBase):
+    def test_wrong_pin_locks_then_unlocks(self):
+        for left in (4, 3, 2, 1):
+            with self.assertRaises(PosError) as e:
+                service.login(self.c, 2, "0000")
+            self.assertEqual(e.exception.status, 401)
+            self.assertIn(f"再錯 {left} 次", str(e.exception))
+        with self.assertRaises(PosError) as e:
+            service.login(self.c, 2, "0000")                  # 第 5 次：鎖住
+        self.assertEqual(e.exception.status, 429)
+        with self.assertRaises(PosError) as e:
+            service.login(self.c, 2, "1111")                  # 鎖住期間 PIN 對了也不行
+        self.assertIn("15:05", str(e.exception))
+        self.clock("2026-11-24T15:05")
+        self.assertTrue(service.login(self.c, 2, "1111"))     # 時間到就能登入，次數歸零
+        self.assertEqual(self.c.execute("select failed_pins, locked_until from staff where id = 2").fetchone()[:], (0, None))
+
+    def test_correct_pin_resets_count_and_reset_pin_unlocks(self):
+        for _ in range(3):
+            with self.assertRaises(PosError):
+                service.login(self.c, 3, "0000")
+        service.login(self.c, 3, "2222")
+        for left in (4, 3, 2, 1):                             # 對一次就重算
+            with self.assertRaises(PosError) as e:
+                service.login(self.c, 3, "0000")
+            self.assertIn(f"再錯 {left} 次", str(e.exception))
+        with self.assertRaises(PosError):
+            service.login(self.c, 3, "0000")
+        service.update_staff(self.c, self.boss, 3, pin="5555")   # 店長以上重設 PIN 就解鎖
+        self.assertTrue(service.login(self.c, 3, "5555"))
+
+
+class CourtPeriodTest(FlowBase):
+    def test_court_period_hint(self):
+        from datetime import datetime as dt
+        self.assertEqual(service.court_period(dt(2026, 11, 24, 15, 0)), "平日離峰")    # 週二下午
+        self.assertEqual(service.court_period(dt(2026, 11, 24, 18, 0)), "平日尖峰")
+        self.assertEqual(service.court_period(dt(2026, 11, 24, 7, 59)), None)
+        self.assertEqual(service.court_period(dt(2026, 11, 28, 10, 0)), "假日")        # 週六
+        self.assertEqual(service.catalog(self.c)["court_now"], "平日離峰")             # 照 POS 時間（測試設成週二 15:00）
+
+
 class FlowTest(FlowBase):
     def setUp(self):
         super().setUp()
@@ -762,6 +804,27 @@ class DayReportPayloadTest(FlowBase):
             sheet_sync.call_sheet = real
         self.assertEqual((r["days"], calls[0]["action"], calls[0]["data"]), (1, "buildReport", {"month": "2026-11"}))
         self.assertEqual(self.c.execute("select status from outbox where kind = 'day'").fetchone()[0], "PENDING")
+        # 可編輯版：先把日結送出去（快照才是最新的），再請 Apps Script 另開新檔；網址記在設定
+        def fake(ep, body, timeout=15):
+            calls.append(body)
+            return {"ok": True, "editableUrl": "https://docs.google.com/spreadsheets/d/new", "editableName": "可編輯版"} \
+                if body["action"] == "buildReport" else {"ok": True}
+        calls.clear()
+        sheet_sync.call_sheet = fake
+        try:
+            r = sheet_sync.build_report(self.c, "2026-11", editable=True)
+        finally:
+            sheet_sync.call_sheet = real
+        self.assertEqual([b["action"] for b in calls], ["upsertDay", "buildReport"])
+        self.assertEqual(calls[-1]["data"], {"month": "2026-11", "editable": True})
+        self.assertEqual(r["editable"]["url"], "https://docs.google.com/spreadsheets/d/new")
+        self.assertEqual(service.sync_status(self.c)["editable"]["url"], "https://docs.google.com/spreadsheets/d/new")
+        sheet_sync.call_sheet = lambda ep, body, timeout=15: {"ok": True, "month": "2026-11"}   # 舊版 Code.gs 不會回網址
+        try:
+            with self.assertRaises(PosError):
+                sheet_sync.build_report(self.c, "2026-11", editable=True)
+        finally:
+            sheet_sync.call_sheet = real
         if os.environ.get("GAS_PAYLOAD"):   # 給 Apps Script 模擬測試用
             with open(os.environ["GAS_PAYLOAD"], "w", encoding="utf-8") as f:
                 json.dump(p, f, ensure_ascii=False)

@@ -219,8 +219,8 @@ def route(method, path, staff, body, query, token):
         return updater.rollback(c, staff)
     if key == ("POST", "/api/sheet/report"):
         s.require(c, staff, "MANAGE_SETTINGS")
-        r = sheet_sync.build_report(c, str(body.get("month") or ""))
-        s.log(c, staff, "系統設定", f"建立 Google Sheet 月報表 {r['month']}")
+        r = sheet_sync.build_report(c, str(body.get("month") or ""), editable=bool(body.get("editable")))
+        s.log(c, staff, "系統設定", f"建立 Google Sheet 月報表 {r['month']}" + ("（含可編輯版）" if r.get("editable") else ""))
         return r
     if key == ("POST", "/api/sheet/code"):          # 設定頁「檢查並更新 Sheet 程式」：已在 LOCK 裡，不能再拿一次
         s.require(c, staff, "MANAGE_SETTINGS")
