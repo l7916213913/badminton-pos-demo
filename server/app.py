@@ -3,6 +3,7 @@
 啟動：雙擊 start-pos.cmd（背景執行，系統匣有圖示）；開發時也可以 py -3 -m server.app
 """
 import base64
+import contextlib
 import json
 import mimetypes
 import os
@@ -203,7 +204,7 @@ def route(method, path, staff, body, query, token):
                 s.enqueue_transaction(c, r["id"])
             c.execute("update outbox set status = 'PENDING' where status = 'UNSUPPORTED'")
             s.log(c, staff, "員工與權限", f"Google Sheet 切換為「{info.get('title', '')}」")
-        sheet_sync.kick()
+        sheet_sync.kick_code()
         return {"ok": True, "title": info.get("title"), "sync": s.sync_status(c)}
     # 系統更新（只有老闆、開發者）
     if key == ("GET", "/api/update"):
@@ -221,6 +222,17 @@ def route(method, path, staff, body, query, token):
         r = sheet_sync.build_report(c, str(body.get("month") or ""))
         s.log(c, staff, "系統設定", f"建立 Google Sheet 月報表 {r['month']}")
         return r
+    if key == ("POST", "/api/sheet/code"):          # 設定頁「檢查並更新 Sheet 程式」：已在 LOCK 裡，不能再拿一次
+        s.require(c, staff, "MANAGE_SETTINGS")
+        r = sheet_sync.check_code(c, contextlib.nullcontext())
+        if r is None:
+            raise PosError("請先設定 Google Sheet")
+        if r["state"] == "updated":
+            s.log(c, staff, "系統設定", f"Sheet 程式自動更新到第 {r['local']} 版")
+        return {"code": r}
+    if key == ("GET", "/api/sheet/code/source"):   # 手動更新用：讓老闆一鍵複製
+        s.require(c, staff, "MANAGE_SETTINGS")
+        return {"files": {f["name"]: f["source"] for f in sheet_sync.code_files()}}
     if key == ("POST", "/api/sync/retry"):
         with db.tx(c):
             c.execute("update outbox set status = 'PENDING' where status = 'UNSUPPORTED'")

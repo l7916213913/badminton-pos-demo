@@ -222,11 +222,16 @@ SEED_V2 = [
     ("event", "暢打 全天（每人）", 150, None),
     ("event", "暢打 補全天（下午已付）", 50, None),
 ] + [("agency", f"穿線 {name}", price, 50) for name, price in (
-    ("Bg65", 320), ("Bg65ti", 350), ("Bg80", 400), ("Bg66um", 380), ("Ion65", 380),
-    ("N65", 380), ("N68", 380), ("N69", 360), ("Vs100", 250), ("自備線", 200))] + [
+    ("BG65", 320), ("BG65Ti", 350), ("BG80", 400), ("BG66UM", 380), ("ION65", 380),
+    ("N65", 380), ("N68", 380), ("N69", 360), ("VS-100", 250), ("自備線", 200))] + [
     ("agency", "換孔丁（單顆）", 5, 0),
     ("agency", "換孔丁（全換）", 250, 0),
 ]
+# 2026-12-12：穿線急件加價，跟換孔丁一樣全部歸師傅（館方 0）。條碼接在 SEED_V2 後面。
+SEED_V3 = [("agency", "穿線急件加價", 100, 0)]
+# 2026-12-12：線材改用廠商正式寫法。舊資料庫裡沒被改過名的才跟著改，只跑一次。
+STRING_RENAMES = {"Bg65": "BG65", "Bg65ti": "BG65Ti", "Bg80": "BG80", "Bg66um": "BG66UM",
+                  "Ion65": "ION65", "Vs100": "VS-100"}
 
 
 def _table_sql(conn, table):
@@ -349,6 +354,20 @@ def init(conn, now_text):
                     conn.execute("insert into products (barcode, name, category, price, house_cut, updated_at) values (?,?,?,?,?,?)",
                                  (code, name, cat, price, cut, now_text))
             conn.execute("insert into settings (key, value) values ('seed_v2', '1')")
+    if not conn.execute("select 1 from settings where key = 'seed_v3'").fetchone():
+        with tx(conn):
+            for i, (cat, name, price, cut) in enumerate(SEED_V3, len(SEED_V2) + 1):
+                code = ean13(f"2900000020{i:02d}")
+                if not conn.execute("select 1 from products where barcode = ? or name = ?", (code, name)).fetchone():
+                    conn.execute("insert into products (barcode, name, category, price, house_cut, updated_at) values (?,?,?,?,?,?)",
+                                 (code, name, cat, price, cut, now_text))
+            conn.execute("insert into settings (key, value) values ('seed_v3', '1')")
+    if not conn.execute("select 1 from settings where key = 'string_names_v1'").fetchone():
+        with tx(conn):
+            for old, new in STRING_RENAMES.items():
+                if not conn.execute("select 1 from products where name = ?", (f"穿線 {new}",)).fetchone():
+                    conn.execute("update products set name = ? where name = ?", (f"穿線 {new}", f"穿線 {old}"))
+            conn.execute("insert into settings (key, value) values ('string_names_v1', '1')")
     if not conn.execute("select 1 from settings where key = 'partner_v1'").fetchone():
         _migrate_partners(conn, now_text)
     if not conn.execute("select 1 from settings where key = 'parking_code'").fetchone():

@@ -1433,4 +1433,13 @@ def sync_status(conn):
     return {"pending": counts.get("PENDING", 0), "sent": counts.get("SENT", 0), "unsupported": counts.get("UNSUPPORTED", 0),
             "last_error": last_err["last_error"] if last_err else None,
             "configured": bool(get_setting(conn, "sheet_endpoint") and get_setting(conn, "sheet_token") and get_setting(conn, "sheet_url")),
-            "sheet_url": get_setting(conn, "sheet_url"), "endpoint_set": bool(get_setting(conn, "sheet_endpoint"))}
+            "sheet_url": get_setting(conn, "sheet_url"), "endpoint_set": bool(get_setting(conn, "sheet_endpoint")),
+            "code": json.loads(get_setting(conn, "sheet_code") or "null"), "code_local": _code_local_version()}
+
+
+def _code_local_version():
+    from . import sheet_sync   # sheet_sync 也 import service，放在函式裡避免循環
+    try:
+        return sheet_sync.local_code_version()
+    except OSError:            # 展示版（瀏覽器裡跑）沒有附 Code.gs
+        return None

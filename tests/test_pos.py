@@ -175,13 +175,14 @@ class FlowTest(FlowBase):
         self.assertEqual(s["reconcile"], s["actual"])
 
     def test_stringing_and_free_play(self):
-        bg65 = self.c.execute("select barcode from products where name = '穿線 Bg65'").fetchone()[0]
+        bg65 = self.c.execute("select barcode from products where name = '穿線 BG65'").fetchone()[0]
         play = self.c.execute("select barcode from products where name = '暢打 單時段（每人）'").fetchone()[0]
         top = self.c.execute("select barcode from products where name = '暢打 補全天（下午已付）'").fetchone()[0]
-        self.sell(self.pt, bg65, play)
+        rush = self.c.execute("select barcode from products where name = '穿線急件加價'").fetchone()[0]
+        self.sell(self.pt, bg65, play, rush)
         self.sell(self.pt, top, method="轉帳")
         s = service.day_view(self.c)["summary"]
-        self.assertEqual((s["agency"], s["stringer"]), (50, 270))               # 館方 50，師傅 270
+        self.assertEqual((s["agency"], s["stringer"]), (50, 370))               # 館方 50，師傅 270＋急件 100
         self.assertEqual((s["event"], s["other_total"]), (150, 150))            # 暢打記活動／其他收入
         self.assertEqual(s["reconcile"], s["actual"])
         service.add_product(self.c, self.pt, barcode=bg65)
@@ -655,7 +656,7 @@ class MaintenanceTest(FlowBase):
         cols = {r["name"] for r in conn.execute("pragma table_info(transaction_lines)")}
         self.assertTrue({"override_price", "override_reason", "override_by"} <= cols)
         db.init(conn, "2026-11-24 08:00")                                     # 重跑不會出事
-        self.assertEqual(conn.execute("select count(*) from products").fetchone()[0], 4 + len(db.SEED_V2))   # 舊商品＋3 場租＋暢打、穿線
+        self.assertEqual(conn.execute("select count(*) from products").fetchone()[0], 4 + len(db.SEED_V2) + len(db.SEED_V3))   # 舊商品＋3 場租＋暢打、穿線、急件
         conn.close()
 
 
@@ -688,6 +689,17 @@ class PartnerTest(FlowBase):
         self.assertEqual(p["partners"], [{"partner": "乙大學", "hours": 1, "amount": 200}, {"partner": "甲醫院", "hours": 2, "amount": 800}])
         self.assertEqual(p["summary"]["court_general"], 800 + 200 + 350)    # 合作單位算在場租一般
 
+    def test_old_string_names_renamed_once(self):
+        with db.tx(self.c):
+            self.c.execute("update products set name = '穿線 Bg65' where name = '穿線 BG65'")
+            self.c.execute("update products set name = '穿線 我改過的' where name = '穿線 VS-100'")
+            self.c.execute("delete from settings where key = 'string_names_v1'")
+        db.init(self.c, "2026-11-24 08:00")
+        names = {r[0] for r in self.c.execute("select name from products where name like '穿線 %'")}
+        self.assertIn("穿線 BG65", names)
+        self.assertNotIn("穿線 Bg65", names)
+        self.assertIn("穿線 我改過的", names)          # 館方自己改過的名字不動
+
     def test_old_manual_partner_products_migrated(self):
         with db.tx(self.c):
             self.c.execute("insert into products (barcode, name, category, price, updated_at) values ('999001', '甲醫院400', 'goods', 400, 'x')")
@@ -710,7 +722,7 @@ class DayReportPayloadTest(FlowBase):
         cola, tea, racket, ace = (self.code(n) for n in ("可樂", "冰鎮紅茶", "球拍代收", "勝利比賽級 ACE"))
         self.sell(self.pt, cola, cola, tea, racket)
         self.sell(self.pt, ace, method="轉帳")
-        self.sell(self.pt, self.code("穿線 Bg65"), self.code("換孔丁（全換）"))   # 師傅代收：館方 50 記成球拍代收，換孔丁不列
+        self.sell(self.pt, self.code("穿線 BG65"), self.code("換孔丁（全換）"))   # 師傅代收：館方 50 記成球拍代收，換孔丁不列
         service.add_expense(self.c, self.pt, "耗材", 120, "衛生紙")
         service.add_expense(self.c, self.pt, "進貨", 900, "飲料", "轉帳")
         with self.assertRaises(PosError):
@@ -892,3 +904,76 @@ class UpdaterTest(FlowBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SheetCodeUpdateTest(FlowBase):
+    """Sheet 上的 Code.gs 比較舊時：能自動更新就推新版並照原月份重建月報表，不能就提示手動步驟。"""
+    EP = "https://script.google.com/macros/s/FAKE-DEPLOY-ID/exec"
+
+    def setUp(self):
+        super().setUp()
+        with db.tx(self.c):
+            service.set_setting(self.c, "sheet_endpoint", self.EP)
+            service.set_setting(self.c, "sheet_token", "t")
+            service.set_setting(self.c, "sheet_url", "https://docs.google.com/spreadsheets/d/x")
+        self.real = sheet_sync.call_sheet
+        self.calls = []
+        self.addCleanup(setattr, sheet_sync, "call_sheet", self.real)
+
+    def fake(self, remote, can=True, after=None, unsupported_info=False):
+        state = {"v": remote}
+        local = sheet_sync.local_code_version()
+
+        def call(ep, body, timeout=30):
+            self.calls.append(body)
+            a = body["action"]
+            if a == "info":
+                if unsupported_info:
+                    raise RuntimeError("不支援的動作")
+                return {"ok": True, "version": state["v"], "canSelfUpdate": can, "scriptId": "SID", "reportMonth": "2026-11",
+                        "reason": "" if can else "還沒開啟 Google Apps Script API"}
+            if a == "selfUpdate":
+                state["v"] = local if after is None else after
+                return {"ok": True}
+            return {"ok": True}
+        sheet_sync.call_sheet = call
+
+    def test_deployment_id_from_url(self):
+        self.assertEqual(sheet_sync.deployment_id(self.EP), "FAKE-DEPLOY-ID")
+        self.assertEqual(sheet_sync.deployment_id("https://script.google.com/a/macros/example.com/s/ABC/exec"), "ABC")
+        self.assertIsNone(sheet_sync.deployment_id("https://script.google.com/home"))
+
+    def test_outdated_sheet_is_updated_and_report_rebuilt(self):
+        self.fake(remote=1)
+        r = sheet_sync.check_code(self.c, threading.Lock())
+        self.assertEqual((r["state"], r["remote"], r["local"]), ("updated", sheet_sync.local_code_version(), sheet_sync.local_code_version()))
+        upd = next(b for b in self.calls if b["action"] == "selfUpdate")["data"]
+        self.assertEqual(upd["deploymentId"], "FAKE-DEPLOY-ID")
+        self.assertEqual({f["name"] for f in upd["files"]}, {"Code", "appsscript"})
+        self.assertEqual(next(b for b in self.calls if b["action"] == "buildReport")["data"], {"month": "2026-11"})   # 照原本的月份
+        self.assertEqual(service.sync_status(self.c)["code"]["state"], "updated")
+
+    def test_up_to_date_does_nothing(self):
+        self.fake(remote=sheet_sync.local_code_version())
+        self.assertEqual(sheet_sync.check_code(self.c, threading.Lock())["state"], "ok")
+        self.assertEqual([b["action"] for b in self.calls], ["info"])
+
+    def test_old_sheet_without_api_needs_manual_steps(self):
+        self.fake(remote=0, unsupported_info=True)
+        r = sheet_sync.check_code(self.c, threading.Lock())
+        self.assertEqual((r["state"], r["remote"], r["can_self_update"]), ("manual", 0, False))
+        self.fake(remote=1, can=False)
+        self.assertEqual(sheet_sync.check_code(self.c, threading.Lock())["state"], "manual")
+        self.assertNotIn("selfUpdate", [b["action"] for b in self.calls])
+
+    def test_failed_push_is_reported_not_raised(self):
+        self.fake(remote=1, after=1)   # 推了但 Sheet 還是回報舊版
+        r = sheet_sync.check_code(self.c, threading.Lock())
+        self.assertEqual(r["state"], "failed")
+        sheet_sync.call_sheet = lambda ep, body, timeout=30: (_ for _ in ()).throw(OSError("斷網"))
+        self.assertEqual(sheet_sync.check_code(self.c, threading.Lock())["state"], "failed")
+
+    def test_no_sheet_configured(self):
+        with db.tx(self.c):
+            service.set_setting(self.c, "sheet_endpoint", "")
+        self.assertIsNone(sheet_sync.check_code(self.c, threading.Lock()))

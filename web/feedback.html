@@ -22,8 +22,9 @@
 (async function () {
   const { api, esc, run, toast } = POS;
   await POS.header();
+  if (window.POS_DEMO) document.querySelector('.page-head .muted').textContent = '展示版：回報只存在這個瀏覽器，不會送到 Google Sheet。正式版會同步到 Sheet 的「POS問題回報」分頁。';
   let data = await api('/api/feedback');
-  const SYNC = { PENDING: ['待同步', 'gray'], SENT: ['已同步到 Sheet', 'green'], UNSUPPORTED: ['Sheet 程式是舊版', 'red'] };
+  const SYNC = { PENDING: window.POS_DEMO ? ['展示版不同步', 'gray'] : ['待同步', 'gray'], SENT: ['已同步到 Sheet', 'green'], UNSUPPORTED: ['Sheet 程式是舊版', 'red'] };
 
   document.getElementById('form').innerHTML = `<h2>寫一則回報</h2>
     <label class="field">類型<select id="cat">${data.categories.map(c => `<option>${esc(c)}</option>`).join('')}</select></label>

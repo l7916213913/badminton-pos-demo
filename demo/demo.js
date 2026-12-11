@@ -2,6 +2,7 @@
 // 這支要在 common.js 之前載入：它把頁面對 /api/* 的 fetch 攔下來交給 demo/pyapi.py。
 // 資料庫存在這台瀏覽器的 IndexedDB，訪客之間互不影響；按「重設展示資料」就回到初始狀態。
 (function () {
+  window.POS_DEMO = true;   // 頁面用這個判斷要不要顯示「展示版不同步」之類的說明
   const PYODIDE = 'https://cdn.jsdelivr.net/pyodide/v0.27.7/full/';
   const BASE = new URL('./', document.currentScript.src.replace(/demo\/demo\.js.*$/, '')).href;
   const DB_NAME = 'courtpos-demo', STORE = 'kv', KEY = 'pos-db', TOKEN = 'courtpos-demo-token';
@@ -88,7 +89,8 @@
     bar.style.cssText = 'background:#fff4d6;border-bottom:1px solid #e8d49a;padding:6px 12px;font:14px/1.5 system-ui,sans-serif;' +
       'display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:center';
     const onLogin = location.pathname.endsWith('login.html');
-    bar.innerHTML = '<span><b>展示版</b>：資料只存在你這台瀏覽器，連網功能（Google Sheet、線上更新、備份）不會動作。</span>' +
+    bar.innerHTML = '<span><b>展示版</b>：資料只存在你這台瀏覽器（換裝置、無痕視窗或清除瀏覽器資料就會不見）；' +
+      'Google Sheet 同步、線上更新、備份在展示版都不會動作。正式版裝在櫃台電腦、搭配條碼掃描槍使用。</span>' +
       (onLogin ? '<span>示範帳號 PIN：示範老闆 <b>1111</b>、示範店長 <b>2222</b>、示範店員 <b>3333</b></span>' : '') +
       '<button type="button" style="font:inherit;padding:2px 10px;cursor:pointer">重設展示資料</button>';
     bar.querySelector('button').onclick = async () => {

@@ -18,7 +18,9 @@
 <h2>一次性設定（約 5 分鐘）</h2>
 <ol>
   <li>開 <a href="https://script.google.com/" target="_blank" rel="noopener">script.google.com</a> →「新專案」，專案名稱取「羽球館 POS 回寫」。</li>
+  <li>先到 <a href="https://script.google.com/home/usersettings" target="_blank" rel="noopener">Apps Script 使用者設定</a> 把「Google Apps Script API」切成「開啟」（之後 POS 才能自動更新這支程式）。</li>
   <li>把專案裡的程式全部刪掉，貼上 POS 資料夾裡 <code>google-apps-script\Code.gs</code> 的內容，存檔。</li>
+  <li>左邊齒輪「專案設定」→ 勾「在編輯器中顯示『appsscript.json』資訊清單檔案」；回編輯器把 <code>appsscript.json</code> 整份換成 POS 資料夾裡 <code>google-apps-script\appsscript.json</code> 的內容，存檔。</li>
   <li>左邊齒輪「專案設定」→ 最下面「指令碼屬性」→ 新增：屬性 <code>POS_TOKEN</code>，值自己打一串長一點的英數字（這就是金鑰，不要給別人、不要貼在聊天或筆記）。</li>
   <li>右上「部署」→「新增部署作業」→ 類型選「網頁應用程式」：
     <ul><li>執行身分：<b>我</b></li><li>誰可以存取：<b>任何人</b>（沒有金鑰的請求會被拒絕，看不到也寫不進資料）</li></ul>
@@ -28,6 +30,7 @@
   <li>回 POS「設定」→「Google Sheet 即時回寫」：貼上 Sheet 網址、Apps Script 網址、金鑰，按「測試連線並切換」。成功會顯示 Sheet 名稱。</li>
 </ol>
 <p>之後第一次寫入時，Sheet 會自動多出分頁：<b>POS交易</b>（一單一列）、<b>POS明細</b>（每個品項一列）、<b>POS日結</b>（一個營業日一列，欄位跟館方「每日結帳」表底部的摘要列一樣：場租一般、方案使用、投幣機、飲料食品、商品、活動其他、娃娃機、使用營收、方案預收、支出、實際收款、存銀行、現金差額、備註）、<b>POS問題回報</b>（問題回報頁送出的內容）。</p>
+<p class="note"><b>自動更新</b>：照上面做完，之後 POS 線上更新時會自動把新版程式推到 Sheet、重新部署（網址不變）並重建月報表。舊版部署的人，到 POS「設定 → Google Sheet 與更新」照「開啟自動更新」的步驟做一次就好，那裡有可以直接點的網址和複製按鈕。</p>
 <p class="note"><b>已經部署過舊版的人</b>：Code.gs 新增了「問題回報」「組合折扣」欄位，以及館方格式的月報表（日結會多寫「POS日結品項」「POS支出」兩個分頁，「POS日結」多的欄位加在最後面，舊欄位不動），請把新版 <code>google-apps-script\Code.gs</code> 整份貼上存檔，再「部署 → 管理部署作業 → 編輯 → 版本選新版本」。沒更新前，交易照常回寫，只有問題回報會先擱著，更新後到設定頁按「立刻重送」就會補上。</p>
 
 <h2>換一份 Sheet</h2>
