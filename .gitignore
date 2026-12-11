@@ -23,3 +23,6 @@ __pycache__/
 .vscode/
 .idea/
 .claude/settings.local.json
+
+# GitHub Pages 展示版產物
+_site/
