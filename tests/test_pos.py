@@ -556,11 +556,11 @@ class BusinessDayTest(FlowBase):
     def test_after_midnight_counts_as_opening_day(self):
         self.clock("2026-11-24T18:00")
         self.open()
-        self.clock("2026-11-25T01:30")
+        self.clock("2026-11-25T00:20")
         r = self.sell(self.pt, "20000010")
         self.assertEqual(r["id"], "20261124-0001")
         self.assertEqual(service.transaction_payload(self.c, r["id"])["business_date"], "2026-11-24")
-        self.clock("2026-11-25T06:00")                                         # 過了換日時間還沒日結
+        self.clock("2026-11-25T00:30")                                         # 過了換日時間（預設 00:30）還沒日結
         with self.assertRaises(PosError) as ctx:
             service.add_product(self.c, self.pt, barcode="20000010")
         self.assertEqual(ctx.exception.code, "OVERDUE")
@@ -575,7 +575,7 @@ class BusinessDayTest(FlowBase):
     def test_closed_day_shown_until_cutoff(self):
         self.clock("2026-11-24T18:00")
         self.open()
-        self.clock("2026-11-25T01:00")
+        self.clock("2026-11-25T00:10")
         service.close_day(self.c, self.pt)
         st = service.day_state(self.c)
         self.assertEqual((st["business_date"], st["closed"]), ("2026-11-24", True))
@@ -657,6 +657,46 @@ class MaintenanceTest(FlowBase):
         db.init(conn, "2026-11-24 08:00")                                     # 重跑不會出事
         self.assertEqual(conn.execute("select count(*) from products").fetchone()[0], 4 + len(db.SEED_V2))   # 舊商品＋3 場租＋暢打、穿線
         conn.close()
+
+
+class PartnerTest(FlowBase):
+    """合作單位包場：設定頁新增單位與每小時價格，營收算場租一般，日結另送各單位時數、金額給月總表統計。"""
+
+    def test_partner_hours_in_day_payload(self):
+        service.create_partner(self.c, self.boss, "甲醫院", 400, "每週三晚上")
+        service.create_partner(self.c, self.boss, " 乙大學 ", 200)
+        with self.assertRaises(PosError):
+            service.create_partner(self.c, self.boss, "甲醫院", 450)              # 同一單位不能建兩筆
+        with self.assertRaises(PosError):
+            service.create_partner(self.c, self.boss, "台大", 0)
+        with self.assertRaises(PosError):
+            service.create_partner(self.c, self.pt, "台大", 300)               # 工讀生沒有商品權限
+        rows = {r["partner"]: dict(r) for r in self.c.execute("select * from products where partner is not null")}
+        self.assertEqual(set(rows), {"甲醫院", "乙大學"})
+        self.assertEqual((rows["甲醫院"]["category"], rows["甲醫院"]["name"], rows["甲醫院"]["note"]), ("court", "包場 甲醫院（每小時）", "每週三晚上"))
+        self.assertTrue(rows["乙大學"]["barcode"].startswith("29000003"))
+        service.update_product(self.c, self.boss, rows["乙大學"]["id"], note="合約到 2027-06")
+        self.open()
+        rz, pk = rows["甲醫院"]["barcode"], rows["乙大學"]["barcode"]
+        normal = self.c.execute("select barcode from products where name like '場租 平日離峰%'").fetchone()[0]
+        self.sell(self.pt, rz, rz, normal)
+        self.sell(self.pt, pk)
+        voided = self.sell(self.pt, pk)
+        service.void(self.c, self.boss, voided["id"], "刷錯")
+        service.close_day(self.c, self.pt)
+        p = json.loads(self.c.execute("select payload from outbox where kind = 'day'").fetchone()[0])
+        self.assertEqual(p["partners"], [{"partner": "乙大學", "hours": 1, "amount": 200}, {"partner": "甲醫院", "hours": 2, "amount": 800}])
+        self.assertEqual(p["summary"]["court_general"], 800 + 200 + 350)    # 合作單位算在場租一般
+
+    def test_old_manual_partner_products_migrated(self):
+        with db.tx(self.c):
+            self.c.execute("insert into products (barcode, name, category, price, updated_at) values ('999001', '甲醫院400', 'goods', 400, 'x')")
+            self.c.execute("insert into products (barcode, name, category, price, updated_at) values ('999002', '乙大學 200', 'court', 200, 'x')")
+            self.c.execute("delete from settings where key = 'partner_v1'")
+        db.init(self.c, "2026-11-24 08:00")
+        got = {r["barcode"]: (r["partner"], r["category"], r["name"]) for r in self.c.execute("select * from products where barcode like '9990%'")}
+        self.assertEqual(got, {"999001": ("甲醫院", "court", "包場 甲醫院（每小時）"), "999002": ("乙大學", "court", "包場 乙大學（每小時）")})
+        self.assertIsNone(self.c.execute("select partner from products where name like '場租 平日離峰%'").fetchone()[0])
 
 
 class DayReportPayloadTest(FlowBase):

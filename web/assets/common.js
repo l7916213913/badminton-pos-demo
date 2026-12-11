@@ -233,7 +233,8 @@ window.POS = (function () {
   // ---------- 頁首 ----------
   const NAV = [
     ['checkout.html', '結帳', '▣'], ['cash.html', '開帳', '＄'], ['records.html', '交易紀錄', '≡'], ['day.html', '日結', '▥'],
-    ['invoice.html', '補開發票', '票', 'REISSUE_INVOICE'], ['feedback.html', '問題回報', '?'],
+    // 補開發票（invoice.html）先隱藏：電子發票正式串接後再放回來
+    ['feedback.html', '問題回報', '?'],
     ['settings.html', '設定', '⚙', ['MANAGE_PRODUCTS', 'MANAGE_PROMOTIONS', 'MANAGE_SETTINGS', 'MANAGE_USERS']],
   ];
   P.header = async function (opts) {
@@ -257,7 +258,7 @@ window.POS = (function () {
       <div class="status-line">
         <span>營業日 <b class="num">${day.business_date}</b>${day.opened ? `（開帳 ${P.time(day.opened_at)}${day.closed ? `，已日結 ${P.time(day.closed_at)}` : ''}）` : '（尚未開帳）'}</span>
         <span>現在 <span class="num">${P.time(me.now)}</span></span>
-        ${me.clock_override ? '<span class="demo-tag" title="設定頁可關閉">模擬時間</span>' : ''}
+        ${me.clock_override ? '<span class="demo-tag" title="設定 → 營業與備份 可改回實際時間">模擬時間</span>' : ''}
         <span class="sync ${sync.configured && !sync.pending ? 'ok' : 'warn'}" title="${P.esc(sync.last_error || '')}">${syncText}</span>
         ${me.backup && me.backup.error ? `<span class="chip red" title="${P.esc(me.backup.error)}">備份有問題</span>` : ''}
         ${me.update ? `<a class="chip" href="/settings.html#update" title="到設定頁決定要不要更新">有新版本 ${P.esc(me.update.latest)}</a>` : ''}

@@ -211,6 +211,8 @@ MIGRATIONS = [   # 舊資料庫補欄位；只加不刪，舊資料保留
     ("products", "house_cut", "integer"),
     ("transaction_lines", "house_cut", "integer"),
     ("transactions", "void_reason", "text"),
+    ("products", "partner", "text"),   # 合作單位包場：單位名稱（例：甲醫院）；一般商品是 null
+    ("products", "note", "text"),      # 合作單位談的條件、合約期間
 ]
 
 # 2026-12 新增的固定品項（館方回覆）：暢打條碼記「活動／其他收入」；穿線館方每支只收 50，其餘是師傅的代收。
@@ -267,6 +269,39 @@ def _upgrade_old_tables(conn):
                 select id, product_id from promotions where product_id is not null""")
 
 
+STANDARD_COURTS = {court_barcode(i) for i in (1, 2, 3)}
+
+
+def partner_product_name(partner):
+    return f"包場 {partner}（每小時）"
+
+
+def partner_barcode(conn):
+    """合作單位包場的店內條碼：29000003NNNN＋檢查碼，取下一個沒用過的。"""
+    n = 1
+    while conn.execute("select 1 from products where barcode = ?", (ean13(f"29000003{n:04d}"),)).fetchone():
+        n += 1
+    return ean13(f"29000003{n:04d}")
+
+
+def _migrate_partners(conn, now_text):
+    """改版前手動建的合作單位場租（例：場租分類的「甲醫院400」，或建在別的分類的「甲醫院」「乙大學」）
+    改成合作單位包場：分類改場租、名稱去掉後面的價格，以前刷過的交易照樣算進統計。只跑一次。"""
+    import re
+    with tx(conn):
+        for p in conn.execute("select * from products where partner is null").fetchall():
+            name = p["name"].strip()
+            if p["category"] == "court":
+                if p["barcode"] in STANDARD_COURTS or name.startswith("場租"):
+                    continue
+            elif not re.match(r"^(甲醫院|乙大學)", name):
+                continue
+            partner = re.sub(r"[\s　]*(NT\$)?\d+\s*(元)?$", "", re.sub(r"^包場\s*", "", name)).strip() or name
+            conn.execute("update products set category = 'court', partner = ?, name = ?, updated_at = ? where id = ?",
+                         (partner, partner_product_name(partner), now_text, p["id"]))
+        conn.execute("insert into settings (key, value) values ('partner_v1', '1')")
+
+
 def init(conn, now_text):
     if _table_sql(conn, "staff") or _table_sql(conn, "products") or _table_sql(conn, "promotions"):
         conn.execute("""create table if not exists promotion_products (
@@ -314,6 +349,8 @@ def init(conn, now_text):
                     conn.execute("insert into products (barcode, name, category, price, house_cut, updated_at) values (?,?,?,?,?,?)",
                                  (code, name, cat, price, cut, now_text))
             conn.execute("insert into settings (key, value) values ('seed_v2', '1')")
+    if not conn.execute("select 1 from settings where key = 'partner_v1'").fetchone():
+        _migrate_partners(conn, now_text)
     if not conn.execute("select 1 from settings where key = 'parking_code'").fetchone():
         with tx(conn):
             conn.execute("insert into settings (key, value) values ('parking_code', ?)", (PARKING_CODE_DEFAULT,))

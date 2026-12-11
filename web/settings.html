@@ -6,8 +6,9 @@
 <link rel="stylesheet" href="/assets/app.css">
 <style>
   .toc{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
-  .toc a{text-decoration:none;border:1px solid var(--line);background:var(--surface);border-radius:6px;padding:6px 10px;font-weight:700;font-size:13px}
-  section.card{scroll-margin-top:110px}
+  .toc{border-bottom:2px solid var(--line);gap:4px}
+  .toc button{border:1px solid var(--line);border-bottom:none;background:var(--surface);border-radius:6px 6px 0 0;padding:8px 14px;font-weight:700;font-size:14px;margin-bottom:-2px;min-height:auto}
+  .toc button[aria-selected="true"]{background:var(--court);color:#fff;border-color:var(--court)}
   .pick-list{max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:6px;background:#fff;display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:2px 10px}
   .pick-list label{display:flex;gap:6px;align-items:center;font-size:14px;color:var(--ink);min-height:30px}
 </style>
@@ -17,7 +18,7 @@
   <header id="app-header"></header>
   <main>
     <div class="page-head"><div><p class="eyebrow green">設定</p><h1>系統設定</h1></div></div>
-    <nav class="toc" id="toc" aria-label="設定分類"></nav>
+    <nav class="toc" id="toc" role="tablist" aria-label="設定分類"></nav>
     <div class="stack" id="main"></div>
   </main>
 </div>
@@ -28,27 +29,37 @@
   const DOW = ['日', '一', '二', '三', '四', '五', '六'];
   let me = await POS.header({ noDrawerPrompt: true });
   const can = POS.can;
-  let cat, staff = [], perms, settings, editing = null, prodFilter = { cat: '', q: '', off: false }, staffOff = false, promoPick = new Set(), promoQ = '';
+  let venueOff = false, cat, staff = [], perms, settings, editing = null, prodFilter = { cat: '', q: '', off: false }, staffOff = false, promoPick = new Set(), promoQ = '';
   const main = document.getElementById('main');
 
   const sections = [
-    ['products', '商品與匯入', 'MANAGE_PRODUCTS'], ['promos', '期間折扣', 'MANAGE_PROMOTIONS'], ['bundles', '組合優惠', 'MANAGE_PROMOTIONS'], ['staff', '人員', 'MANAGE_USERS'],
+    ['products', '商品與匯入', 'MANAGE_PRODUCTS'], ['venue', '場地', 'MANAGE_PRODUCTS'], ['promos', '期間折扣', 'MANAGE_PROMOTIONS'], ['bundles', '組合優惠', 'MANAGE_PROMOTIONS'], ['staff', '人員', 'MANAGE_USERS'],
     ['perms', '角色權限', 'MANAGE_USERS'], ['biz', '營業設定', 'MANAGE_SETTINGS'], ['sound', '提示音', 'MANAGE_SETTINGS'],
-    ['backup', '備份', 'MANAGE_SETTINGS'], ['sheet', 'Google Sheet', 'MANAGE_SETTINGS'], ['clock', '模擬時間', 'MANAGE_SETTINGS'],
+    ['backup', '備份', 'MANAGE_SETTINGS'], ['sheet', 'Google Sheet', 'MANAGE_SETTINGS'],
     ['update', '系統更新', 'MANAGE_SETTINGS', true],
   ].filter(s => can(s[2]) && (!s[3] || ['老闆', '開發者'].includes(me.staff.role)));
+  // 分頁：一次只顯示一頁，不用整頁往下捲
+  const TABS = [
+    ['products', '商品', ['products']], ['venue', '場地', ['venue']], ['promos', '期間折扣', ['promos']], ['bundles', '組合優惠', ['bundles']],
+    ['staff', '人員與權限', ['staff', 'perms']], ['biz', '營業與備份', ['biz', 'sound', 'backup']],
+    ['sheet', 'Google Sheet 與更新', ['sheet', 'update']],
+  ].map(([id, label, ids]) => [id, label, ids.filter(x => sections.some(s => s[0] === x))]).filter(t => t[2].length);
+  const tabOf = h => (TABS.find(t => t[0] === h || t[2].includes(h)) || TABS[0] || [])[0];
+  let tab = tabOf(location.hash.slice(1));
   let upd = null;
 
   function dowText(d) { if (!d) return '每天'; const s = d.join(','); return s === '1,2,3,4,5' ? '平日' : s === '0,6' ? '假日（六日）' : '週' + d.map(x => DOW[x]).join('、'); }
 
+  const VENUE_CATS = ['court', 'event'];   // 場租、暢打放「場地」分頁，商品分頁不列
+  const GOODS_CATS = Object.fromEntries(Object.entries(CATS).filter(([k]) => !VENUE_CATS.includes(k)));
   function productsSection() {
     const q = prodFilter.q.trim().toLowerCase();
-    const offCount = cat.products.filter(p => !p.active).length;
-    const list = cat.products.filter(p => (prodFilter.off || p.active) && (!prodFilter.cat || p.category === prodFilter.cat) && (!q || p.name.toLowerCase().includes(q) || p.barcode.includes(q)));
+    const goods = cat.products.filter(p => !VENUE_CATS.includes(p.category));
+    const offCount = goods.filter(p => !p.active).length;
+    const list = goods.filter(p => (prodFilter.off || p.active) && (!prodFilter.cat || p.category === prodFilter.cat) && (!q || p.name.toLowerCase().includes(q) || p.barcode.includes(q)));
     return `<section class="card" id="products"><h2>商品與匯入</h2>
-      <div class="row"><select id="pfCat" aria-label="分類篩選"><option value="">全部分類</option>${Object.entries(CATS).map(([k, v]) => `<option value="${k}" ${prodFilter.cat === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
-        <input id="pfQ" value="${esc(prodFilter.q)}" placeholder="搜尋品名或條碼" aria-label="搜尋商品"><label class="row" style="color:var(--ink)"><input type="checkbox" id="pfOff" ${prodFilter.off ? 'checked' : ''}>顯示已停售（${offCount}）</label>
-        <a href="/barcodes.html" target="_blank">列印場租與停車條碼卡 →</a></div>
+      <div class="row"><select id="pfCat" aria-label="分類篩選"><option value="">全部分類</option>${Object.entries(GOODS_CATS).map(([k, v]) => `<option value="${k}" ${prodFilter.cat === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+        <input id="pfQ" value="${esc(prodFilter.q)}" placeholder="搜尋品名或條碼" aria-label="搜尋商品"><label class="row" style="color:var(--ink)"><input type="checkbox" id="pfOff" ${prodFilter.off ? 'checked' : ''}>顯示已停售（${offCount}）</label></div>
       <div class="tablewrap" style="margin-top:8px;max-height:420px;overflow:auto"><table><thead><tr><th>條碼</th><th>名稱</th><th>分類</th><th class="r">售價</th><th>狀態</th><th></th></tr></thead><tbody>
       ${list.map(p => `<tr><td class="num">${esc(p.barcode)}</td><td>${esc(p.name)}</td><td>${CATS[p.category]}</td>
         <td class="r num">${editing === p.id ? `<input id="newPrice" size="6" inputmode="numeric" value="${p.price}" aria-label="新售價">` : money(p.price)}</td>
@@ -59,16 +70,49 @@
       <p class="small muted" style="margin-top:6px">用過的商品（交易、期間折扣、組合優惠裡出現過）只能停售，舊帳才查得到；從沒用過的（例如建錯的）可以刪除。</p>
       <h3 style="margin-top:14px">新增商品</h3>
       <div class="form"><label>條碼（可直接用掃描槍掃）<input id="pBarcode" autocomplete="off"></label><label>名稱<input id="pName"></label>
-        <label>分類<select id="pCat">${Object.entries(CATS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+        <label>分類<select id="pCat">${Object.entries(GOODS_CATS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
         <label>售價<input id="pPrice" inputmode="numeric"></label><button type="button" class="primary" data-addproduct>新增</button></div>
       <h3 style="margin-top:16px">整批匯入（CSV 或 Excel）</h3>
-      <p class="small muted">四欄：<code>條碼,名稱,分類,售價</code>；分類寫 飲料食品／商品／場租／方案／代收。可以上傳 Excel（.xlsx，讀第一個工作表）或 CSV，也可以直接從 Excel 複製貼上。條碼已存在就更新名稱和售價。先「檢查」，沒有錯誤才能匯入。</p>
+      <p class="small muted">四欄：<code>條碼,名稱,分類,售價</code>；分類寫 飲料食品／商品／方案／代收（場租、暢打在「場地」分頁管理）。可以上傳 Excel（.xlsx，讀第一個工作表）或 CSV，也可以直接從 Excel 複製貼上。條碼已存在就更新名稱和售價。先「檢查」，沒有錯誤才能匯入。</p>
       <p class="small"><a href="/assets/import-sample.xlsx" download="商品匯入範例.xlsx">下載範例 Excel</a>　照範例格式填好再上傳；第一列表頭會自動略過，條碼欄已設成文字格式。</p>
       <div class="row"><label class="field">選檔案（.xlsx 或 .csv）<input type="file" id="impFile" accept=".xlsx,.csv,.txt"></label></div>
       <textarea id="impText" rows="5" placeholder="4710000000001,運動襪,商品,120" style="margin-top:8px"></textarea>
       <div class="row" style="margin-top:8px"><button type="button" data-imp-check>檢查</button><button type="button" class="primary" data-imp-apply>匯入</button></div>
       <div id="impResult" style="margin-top:8px"></div>
       <p class="small muted" style="margin-top:8px">停車費條碼 <span class="num">${esc(cat.parking_code)}</span>（每小時 ${money(cat.parking_rate)}）是系統保留碼，不能當商品條碼。</p></section>`;
+  }
+
+  function venueRow(p, extra) {
+    const ed = editing === p.id;
+    return `<tr><td>${esc(p.partner || p.name)}</td>
+      <td class="r num">${ed ? `<input id="newPrice" size="6" inputmode="numeric" value="${p.price}" aria-label="新價格" style="width:90px">` : money(p.price)}</td>
+      ${extra ? `<td>${ed ? `<input id="newNote" value="${esc(p.note || '')}" placeholder="談的條件、合約期間" aria-label="備註">` : esc(p.note || '')}</td>` : ''}
+      <td class="num small muted">${esc(p.barcode)}</td><td>${p.active ? '使用中' : '<b>停用</b>'}</td>
+      <td>${ed ? `<button type="button" class="primary small" data-${extra ? 'savepartner' : 'saveprice'}="${p.id}">存</button> <button type="button" class="small" data-canceledit>不要</button>`
+        : `<button type="button" class="small" data-edit="${p.id}">${extra ? '修改' : '改價格'}</button>${extra ? ` <button type="button" class="small" data-toggle="${p.id}" data-active="${p.active ? 0 : 1}">${p.active ? '停用' : '恢復'}</button>${p.used ? '' : ` <button type="button" class="small danger" data-delprod="${p.id}">刪除</button>`}` : ''}`}</td></tr>`;
+  }
+  function venueSection() {
+    const courts = cat.products.filter(p => p.category === 'court' && !p.partner);
+    const events = cat.products.filter(p => p.category === 'event');
+    const allPartners = cat.products.filter(p => p.partner);
+    const partners = allPartners.filter(p => venueOff || p.active);
+    const head = extra => `<thead><tr><th>名稱</th><th class="r">${extra ? '每小時' : '價格'}</th>${extra ? '<th>備註</th>' : ''}<th>條碼</th><th>狀態</th><th></th></tr></thead>`;
+    return `<section class="card" id="venue"><h2>場地</h2>
+      <p class="small muted">場租、暢打、合作單位包場都在這裡管理。結帳時在「場租」分類點選，或刷 <a href="/barcodes.html" target="_blank">場租條碼卡</a>。</p>
+      <h3 style="margin-top:12px">一般場租（每小時）</h3>
+      <div class="tablewrap"><table>${head(false)}<tbody>${courts.map(p => venueRow(p, false)).join('')}</tbody></table></div>
+      <h3 style="margin-top:14px">暢打（每人）</h3>
+      <div class="tablewrap"><table>${head(false)}<tbody>${events.map(p => venueRow(p, false)).join('')}</tbody></table></div>
+      <p class="small muted" style="margin-top:4px">暢打在館方報表記在「活動其他」。</p>
+      <h3 style="margin-top:14px">合作單位包場（每小時）</h3>
+      <div class="row"><label class="row" style="color:var(--ink)"><input type="checkbox" id="venueOff" ${venueOff ? 'checked' : ''}>顯示已停用（${allPartners.filter(p => !p.active).length}）</label></div>
+      <div class="tablewrap"><table>${head(true)}<tbody>${partners.map(p => venueRow(p, true)).join('') || '<tr><td colspan="6" class="muted">還沒有合作單位。</td></tr>'}</tbody></table></div>
+      <div class="form" style="margin-top:10px">
+        <label>單位名稱<input id="ptName" placeholder="例：甲醫院"></label>
+        <label>每小時價格<input id="ptPrice" inputmode="numeric" placeholder="例：400"></label>
+        <label style="grid-column:span 2">備註（可空白）<input id="ptNote" placeholder="例：每週三晚上包 2 面，合約到 2027-06"></label>
+        <button type="button" class="primary" data-addpartner>新增合作單位</button></div>
+      <p class="small muted" style="margin-top:6px">合作單位營收算在「場租一般」；月報表的月總表會另外統計每個單位這個月包了幾小時、多少錢。合作結束按「停用」，舊帳照樣查得到。</p></section>`;
   }
 
   function promosSection() {
@@ -108,21 +152,37 @@
   resetBundleForm();
   const BKIND = {
     SET_PERCENT: ['整組打 N 折', '例：Victor 衣服＋球拍＋球袋一起買打 8 折'],
-    SET_PRICE: ['整組固定價', '例：任選兩瓶飲料 50 元（一格，飲料分類 ×2）'],
-    PAIR: ['同價位兩件：買一送一／第二件 N 折', '只在同一格裡、同價位（含同品項）的兩件配對，第二件打折；折數填 0 = 送一件'],
+    SET_PRICE: ['整組固定價', '例：任選兩瓶飲料 50 元（只要一個條件：整個飲料食品分類買 2 件）'],
+    PAIR: ['同價位兩件：買一送一／第二件 N 折', '適用商品裡同價位（含同品項）的兩件配成一對，第二件打折；折數填 0 = 送一件'],
   };
+
+  const BCAT = [['drink', '飲料食品'], ['goods', '商品'], ['court', '場租']];
+  // 一個條件的白話：「勝利藍蓋、九火 F30 任 1 件」「整個飲料食品分類任 2 件」
+  function slotText(sl) {
+    const what = sl.scope === 'CATEGORY' ? `整個${(BCAT.find(c => c[0] === sl.category) || [, ''])[1]}分類`
+      : sl.pick.size ? (n => n.length > 3 ? n.slice(0, 3).join('、') + ` 等 ${n.length} 項` : n.join('、'))(cat.products.filter(p => sl.pick.has(p.id)).map(p => p.name))
+      : '（還沒勾商品）';
+    return `「${esc(what)}${bf.kind === 'PAIR' ? '' : ` 任 ${parseInt(sl.qty, 10) || '?'} 件`}」`;
+  }
+  function bundleSummary() {
+    if (bf.kind === 'PAIR') return `客人買${slotText(bf.slots[0])}裡同價位的兩件，第二件${String(bf.percent).trim() === '0' || !String(bf.percent).trim() ? '免費' : `打 ${esc(bf.percent)} 折`}。`;
+    const all = bf.slots.map(slotText).join(' ＋ ');
+    const deal = bf.kind === 'SET_PRICE' ? `整組 ${esc(bf.price || '?')} 元` : `整組打 ${esc(bf.percent || '?')} 折`;
+    return `客人${bf.slots.length > 1 ? '同時' : ''}買到 ${all}，${deal}。`;
+  }
 
   function slotHtml(sl, i) {
     const q = sl.q.trim().toLowerCase();
     const sellable = cat.products.filter(p => ['drink', 'goods', 'court'].includes(p.category) && p.active && (!q || p.name.toLowerCase().includes(q) || sl.pick.has(p.id)));
     const pair = bf.kind === 'PAIR';
+    const label = pair ? '適用商品' : `條件 ${i + 1}`;
     return `<div class="card" style="margin-top:10px;padding:10px 12px;background:var(--surface-2)">
-      <div class="row"><b>${pair ? '商品範圍' : `第 ${i + 1} 格`}</b>
-        <select data-bs="scope" data-si="${i}" aria-label="第 ${i + 1} 格範圍"><option value="PRODUCTS" ${sl.scope === 'PRODUCTS' ? 'selected' : ''}>指定商品（可多選）</option><option value="CATEGORY" ${sl.scope === 'CATEGORY' ? 'selected' : ''}>整個分類任選</option></select>
-        ${sl.scope === 'CATEGORY' ? `<select data-bs="category" data-si="${i}" aria-label="分類">${[['drink', '飲料食品'], ['goods', '商品'], ['court', '場租']].map(([k, v]) => `<option value="${k}" ${sl.category === k ? 'selected' : ''}>${v}</option>`).join('')}</select>` : ''}
-        ${pair ? '' : `<label class="row" style="color:var(--ink)">要幾件<input data-bs="qty" data-si="${i}" size="3" inputmode="numeric" value="${sl.qty}"></label>`}
-        ${!pair && bf.slots.length > 1 ? `<button type="button" class="small danger" data-bdelslot="${i}">刪除這格</button>` : ''}</div>
-      ${sl.scope === 'PRODUCTS' ? `<label class="field" style="margin-top:6px">已選 ${sl.pick.size} 個<input data-bs="q" data-si="${i}" value="${esc(sl.q)}" placeholder="搜尋品名"></label>
+      <div class="row"><b>${label}：</b>從
+        <select data-bs="scope" data-si="${i}" aria-label="${label}的範圍"><option value="PRODUCTS" ${sl.scope === 'PRODUCTS' ? 'selected' : ''}>指定商品</option><option value="CATEGORY" ${sl.scope === 'CATEGORY' ? 'selected' : ''}>整個分類</option></select>
+        ${sl.scope === 'CATEGORY' ? `<select data-bs="category" data-si="${i}" aria-label="分類">${BCAT.map(([k, v]) => `<option value="${k}" ${sl.category === k ? 'selected' : ''}>${v}</option>`).join('')}</select>` : ''}
+        ${pair ? '中挑兩件' : `中買 <input data-bs="qty" data-si="${i}" size="3" style="width:64px" inputmode="numeric" value="${sl.qty}" aria-label="${label}要買幾件"> 件`}
+        ${!pair && bf.slots.length > 1 ? `<button type="button" class="small danger" data-bdelslot="${i}">刪除這個條件</button>` : ''}</div>
+      ${sl.scope === 'PRODUCTS' ? `<label class="field" style="margin-top:6px">勾選商品（已勾 ${sl.pick.size} 個，買其中任一個都算）<input data-bs="q" data-si="${i}" value="${esc(sl.q)}" placeholder="搜尋品名"></label>
         <div class="pick-list">${sellable.map(p => `<label><input type="checkbox" data-bpick="${p.id}" data-si="${i}" ${sl.pick.has(p.id) ? 'checked' : ''}>${esc(p.name)} <span class="muted num">${p.price}</span></label>`).join('')}</div>` : ''}</div>`;
   }
 
@@ -133,8 +193,9 @@
       <td>${b.status !== '已結束' ? `<button type="button" class="small danger" data-endbundle="${b.id}">提前結束</button>` : ''}</td></tr>`).join('');
     const pair = bf.kind === 'PAIR';
     return `<section class="card" id="bundles"><h2>組合優惠</h2>
-      <p class="small muted">湊齊指定的商品就自動折扣。帳上品項照原價記，折扣另列「折扣（組合名稱）」，並分攤回被折的品項，日結各分類是折完的淨額。
-        同一件商品碰到期間折扣和組合，<b>誰比較便宜就套誰</b>，不疊加；手動改價的品項不參加組合；方案、代收不參加。已開始的組合不能改，只能提前結束再新增。</p>
+      <p class="small muted">每個條件都湊齊，結帳時就自動套用；同一個條件裡勾了好幾個商品，買其中任一個都算。
+        帳上品項照原價記，折扣另外記一行「組合折扣」，不分攤到品項；日結時從使用營收整筆扣掉。
+        同一件商品碰到期間折扣和組合，<b>誰比較便宜就套誰</b>，不疊加；手動改價的品項、方案、代收不參加。已開始的組合不能改，只能提前結束再新增。</p>
       <div class="tablewrap"><table><thead><tr><th>名稱</th><th>方式</th><th>內容</th><th>期間</th><th>星期與時段</th><th>狀態</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="7" class="muted">還沒有組合優惠。</td></tr>'}</tbody></table></div>
       <h3 style="margin-top:14px">新增組合優惠</h3>
       <div class="form">
@@ -147,7 +208,9 @@
       <p class="small muted" style="margin-top:6px">${BKIND[bf.kind][1]}</p>
       <div class="field" style="margin-top:6px">星期（都不勾 = 每天）<div class="row">${DOW.map((d, i) => `<label class="row" style="color:var(--ink)"><input type="checkbox" data-bdow="${i}" ${bf.dows.has(i) ? 'checked' : ''}>週${d}</label>`).join('')}</div></div>
       ${(pair ? bf.slots.slice(0, 1) : bf.slots).map(slotHtml).join('')}
-      <div class="row" style="margin-top:10px">${!pair && bf.slots.length < 3 ? '<button type="button" data-baddslot>＋ 再加一格</button>' : ''}
+      ${!pair && bf.slots.length < 3 ? '<div class="row" style="margin-top:8px"><button type="button" data-baddslot>＋ 再加一個條件</button></div>' : ''}
+      <p class="okbox" id="bundleSummary" style="margin-top:10px">${bundleSummary()}</p>
+      <div class="row" style="margin-top:10px">
         <button type="button" class="primary" data-addbundle>新增組合</button></div></section>`;
   }
 
@@ -192,10 +255,11 @@
   function bizSection() {
     return `<section class="card" id="biz"><h2>營業設定</h2>
       <div class="form">
-        <label>最晚換日時間（忘記日結的防呆）<input id="cutoff" type="time" value="${esc(settings.day_cutoff)}"></label>
+        <label>最晚換日時間（預設凌晨 00:30，也就是上午 12:30）<input id="cutoff" type="time" value="${esc(settings.day_cutoff)}"></label>
         <button type="button" class="primary" data-savebiz>儲存</button></div>
-      <p class="small muted" style="margin-top:8px">營業日以「開帳到日結」為一輪：過了午夜仍算開帳那天。營業日到了隔天換日時間還沒日結，系統會擋下結帳並提醒先日結。換人顧櫃台只要登出、登入。
-        發票資訊（載具、統編、捐贈）記在交易上，補開發票看得到；正式電子發票等館方申請完成再接。</p></section>`;
+      <p class="small muted" style="margin-top:8px">營業日以「開帳到日結」為一輪：過了午夜仍算開帳那天。營業日到了隔天換日時間還沒日結，系統會擋下結帳並提醒先日結。換人顧櫃台只要登出、登入。</p>
+      ${me.clock_override ? `<p class="notice gold" style="margin-top:8px">目前用的是模擬時間 ${esc(me.clock_override)}，正式營業要用實際時間。
+        <button type="button" class="small" data-clockoff>改回實際時間</button></p>` : ''}</section>`;
   }
 
   function soundSection() {
@@ -235,13 +299,6 @@
       <div class="row"><input id="reportMonth" type="month" value="${new Date().toISOString().slice(0, 7)}" aria-label="報表月份">
         <button type="button" data-report>建立／更新月報表</button></div>` : ''}
       <p class="small muted">換表時要先測試成功才會切換，舊表不會被刪改；切換後會把這個營業日的交易重送到新表。設定步驟看 <a href="/sheet-guide.html" target="_blank" rel="noopener">Google Sheet 設定教學（開新分頁）</a>。</p></section>`;
-  }
-
-  function clockSection() {
-    return `<section class="card" id="clock"><h2>模擬時間（Demo 用）</h2>
-      <p class="small muted">用來示範時段特價、跨午夜營業或隔天。正式使用前請關閉，改回實際時間。</p>
-      <div class="row"><input id="clockAt" type="datetime-local" value="${esc(me.clock_override)}" aria-label="模擬時間">
-        <button type="button" data-clock>套用</button><button type="button" data-clockoff>關閉（用實際時間）</button></div></section>`;
   }
 
   function updateSection() {
@@ -291,13 +348,15 @@
     await waitRestart(h.pid, r.to);
   }
 
-  const builders = { products: productsSection, promos: promosSection, bundles: bundlesSection, staff: staffSection, perms: permsSection, biz: bizSection,
-                     sound: soundSection, backup: backupSection, sheet: sheetSection, clock: clockSection, update: updateSection };
+  const builders = { products: productsSection, venue: venueSection, promos: promosSection, bundles: bundlesSection, staff: staffSection, perms: permsSection, biz: bizSection,
+                     sound: soundSection, backup: backupSection, sheet: sheetSection, update: updateSection };
 
   function render() {
     const y = window.scrollY;
-    document.getElementById('toc').innerHTML = sections.map(([id, label]) => `<a href="#${id}">${label}</a>`).join('');
-    main.innerHTML = sections.map(([id]) => builders[id]()).join('') || '<p class="notice">你的帳號沒有任何設定權限。</p>';
+    const cur = TABS.find(t => t[0] === tab);
+    document.getElementById('toc').innerHTML = TABS.length > 1 ? TABS.map(([id, label]) =>
+      `<button type="button" role="tab" data-tab="${id}" aria-selected="${id === tab}">${label}</button>`).join('') : '';
+    main.innerHTML = cur ? cur[2].map(id => builders[id]()).join('') : '<p class="notice">你的帳號沒有任何設定權限。</p>';
     syncPromoForm();
     window.scrollTo(0, y);
   }
@@ -348,14 +407,15 @@
       syncPromoForm(); keepFocus('prQ');
     }
     else if (t.id === 'vol') document.getElementById('volText').textContent = t.value;
-    else if (t.dataset.bf && t.tagName === 'INPUT' && t.type !== 'date' && t.type !== 'time') bf[t.dataset.bf] = t.value;
+    else if (t.dataset.bf && t.tagName === 'INPUT' && t.type !== 'date' && t.type !== 'time') { bf[t.dataset.bf] = t.value; const sm = document.getElementById('bundleSummary'); if (sm) sm.innerHTML = bundleSummary(); }
     else if (t.dataset.bs === 'q') { bf.slots[+t.dataset.si].q = t.value; rerenderBundles(`[data-bs="q"][data-si="${t.dataset.si}"]`); }
-    else if (t.dataset.bs === 'qty') bf.slots[+t.dataset.si].qty = t.value;
+    else if (t.dataset.bs === 'qty') { bf.slots[+t.dataset.si].qty = t.value; document.getElementById('bundleSummary').innerHTML = bundleSummary(); }
   });
   main.addEventListener('change', e => {
     const t = e.target;
     if (t.id === 'pfCat') { prodFilter.cat = t.value; render(); }
     else if (t.id === 'pfOff') { prodFilter.off = t.checked; render(); }
+    else if (t.id === 'venueOff') { venueOff = t.checked; render(); }
     else if (t.id === 'stOff') { staffOff = t.checked; render(); }
     else if (t.id === 'prKind' || t.id === 'prScope') syncPromoForm();
     else if (t.dataset.pp) { const id = +t.dataset.pp; if (t.checked) promoPick.add(id); else promoPick.delete(id); document.getElementById('prCount').textContent = `選商品（已選 ${promoPick.size} 個）`; }
@@ -372,6 +432,8 @@
     if (d.edit) { editing = +d.edit; render(); }
     else if ('canceledit' in d) { editing = null; render(); }
     else if (d.saveprice) run(async () => { cat = await api('/api/products/update', { id: +d.saveprice, price: int('newPrice') }); editing = null; render(); toast('已改售價，已記錄'); });
+    else if (d.savepartner) run(async () => { cat = await api('/api/products/update', { id: +d.savepartner, price: int('newPrice'), note: val('newNote') }); editing = null; render(); toast('已儲存，已記錄'); });
+    else if ('addpartner' in d) run(async () => { cat = await api('/api/partners', { partner: val('ptName'), price: int('ptPrice'), note: val('ptNote') }); render(); toast('已新增合作單位'); });
     else if (d.toggle) run(async () => { cat = await api('/api/products/update', { id: +d.toggle, active: d.active === '1' }); render(); });
     else if (d.delprod) { const p = cat.products.find(x => x.id === +d.delprod); if (p && confirm(`確定刪除商品「${p.name}」（條碼 ${p.barcode}）？刪除後不能復原。`)) run(async () => { cat = await api('/api/products/delete', { id: p.id }); render(); toast('已刪除商品'); }); }
     else if ('addproduct' in d) run(async () => { cat = await api('/api/products', { barcode: val('pBarcode'), name: val('pName'), category: val('pCat'), price: int('pPrice') }); render(); toast('已新增商品'); });
@@ -412,7 +474,6 @@
     else if ('savevol' in d) run(async () => { settings = await api('/api/settings', { scan_volume: int('vol') }); me = await POS.header({ noDrawerPrompt: true, noTutorial: true }); render(); toast('已儲存音量'); });
     else if ('savebk' in d) run(async () => { settings = await api('/api/settings', { backup_keep_days: int('keepDays'), backup_dir: val('bkDir') }); render(); toast('已儲存備份設定'); });
     else if ('backupnow' in d) run(async () => { const r = await api('/api/backup', {}); settings = await api('/api/settings'); render(); toast(r.backup.error || '已備份', !!r.backup.error); });
-    else if ('clock' in d) run(async () => { await api('/api/settings/clock', { value: val('clockAt') }); await load(); toast('已套用模擬時間'); });
     else if ('clockoff' in d) run(async () => { await api('/api/settings/clock', { value: '' }); await load(); toast('已改回實際時間'); });
     else if ('updcheck' in d) run(async () => { b.disabled = true; b.textContent = '檢查中…'; try { upd = await api('/api/update/check', {}); toast(upd.error || (upd.available ? `有新版本 ${upd.latest}` : '已經是最新版'), !!upd.error); } finally { render(); } });
     else if ('updsave' in d) run(async () => { upd = await api('/api/update/config', { repo: val('updRepo'), token: val('updToken') }); upd = await api('/api/update/check', {}); render(); toast(upd.error || '已儲存，連線正常', !!upd.error); });
@@ -434,8 +495,12 @@
       finally { await load(); }
     });
   });
+  document.getElementById('toc').addEventListener('click', e => {
+    const b = e.target.closest('[data-tab]'); if (!b) return;
+    tab = b.dataset.tab; history.replaceState(null, '', '#' + tab); render(); window.scrollTo(0, 0);
+  });
+  window.addEventListener('hashchange', () => { tab = tabOf(location.hash.slice(1)); render(); });
   await load();
-  if (location.hash) document.querySelector(location.hash)?.scrollIntoView();
 })();
 </script>
 </body>

@@ -28,7 +28,7 @@
     return r;
   }
 
-  const courts = () => cat.products.filter(p => (p.category === 'court' || p.category === 'event') && p.active);
+  const courts = () => cat.products.filter(p => (p.category === 'court' || p.category === 'event') && p.active && !p.partner);   // 快捷列不放合作單位包場（在場租分類裡點）
   const parkHint = () => `每小時 ${money(cart.parking_rate)}，最多 ${money(cart.parking_max)}`;
 
   function closedView() {
@@ -126,7 +126,7 @@
         <label>統一編號<input id="invBan" value="${esc(v.buyer_ban)}" inputmode="numeric" maxlength="8"></label>
         <label>抬頭<input id="invTitle" value="${esc(v.buyer_title)}" maxlength="60"></label>
         <label>捐贈碼<input id="invDonate" value="${esc(v.donate_code)}" inputmode="numeric" maxlength="7"></label></div>
-      <p class="small muted" style="margin-top:6px">電子發票還沒正式串接：這裡先把資訊記在交易上，補開發票時看得到。</p></details>`;
+      <p class="small muted" style="margin-top:6px">電子發票還沒正式串接，這裡先把資訊記在交易上。</p></details>`;
   }
 
   function payPanel() {

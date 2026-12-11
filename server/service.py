@@ -6,6 +6,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from . import pricing
+from . import db
 from .db import ROLES, tx
 
 TAIPEI = timezone(timedelta(hours=8))
@@ -39,7 +40,7 @@ DEFAULT_PERMS = {
     "店員": {"CHECKOUT", "OPEN_CASH", "CLOSE_DAY", "OVERRIDE_PRICE", "MANUAL_DISCOUNT", "MANAGE_PRODUCTS", "REISSUE_INVOICE"},
     "工讀生": {"CHECKOUT", "OPEN_CASH", "CLOSE_DAY", "OVERRIDE_PRICE", "MANUAL_DISCOUNT"},
 }
-SETTING_DEFAULTS = {"day_cutoff": "06:00", "cash_target_last": "5000", "scan_volume": "70",
+SETTING_DEFAULTS = {"day_cutoff": "00:30", "cash_target_last": "5000", "scan_volume": "70",
                     "backup_keep_days": "30", "backup_dir": ""}
 FEEDBACK_CATS = ("系統問題", "商品或價格", "設備（掃描槍、印表機）", "建議", "其他")
 
@@ -307,7 +308,7 @@ def logout(conn, token):
 # ---------- 營業日：開帳到日結為一輪，跨午夜仍算開帳那天 ----------
 def _cutoff(conn):
     value = get_setting(conn, "day_cutoff")
-    return value if re.fullmatch(r"\d\d:\d\d", value or "") else "06:00"
+    return value if re.fullmatch(r"\d\d:\d\d", value or "") else SETTING_DEFAULTS["day_cutoff"]
 
 
 def _overdue_at(date, cutoff):
@@ -600,12 +601,32 @@ def import_products(conn, staff, text, apply):
     return preview
 
 
-def update_product(conn, staff, product_id, price=None, active=None):
+def create_partner(conn, staff, partner, price, note=""):
+    """合作單位包場：老闆談好的單位與每小時價格。建成「場租」分類的商品，條碼自動產生，營收算場租一般。"""
+    require(conn, staff, "MANAGE_PRODUCTS")
+    partner, note = (partner or "").strip(), (note or "").strip()
+    if not partner or len(partner) > 30:
+        raise PosError("請填合作單位名稱（30 字以內）")
+    if not _is_int(price) or price <= 0:
+        raise PosError("每小時價格要是大於 0 的整數")
+    with tx(conn):
+        if conn.execute("select 1 from products where partner = ? and active = 1", (partner,)).fetchone():
+            raise PosError(f"「{partner}」已經有包場價格了；要改價請直接改那一筆", 409)
+        barcode = db.partner_barcode(conn)
+        conn.execute("""insert into products (barcode, name, category, price, partner, note, updated_at)
+            values (?, ?, 'court', ?, ?, ?, ?)""", (barcode, db.partner_product_name(partner), price, partner, note, stamp(conn)))
+        log(conn, staff, "費率與折扣變更", f"新增合作單位包場「{partner}」每小時 {price}" + (f"（{note}）" if note else ""))
+
+
+def update_product(conn, staff, product_id, price=None, active=None, note=None):
     require(conn, staff, "MANAGE_PRODUCTS")
     with tx(conn):
         p = conn.execute("select * from products where id = ?", (product_id,)).fetchone()
         if not p:
             raise PosError("找不到商品", 404)
+        if note is not None and p["partner"]:
+            conn.execute("update products set note = ?, updated_at = ? where id = ?", (str(note).strip()[:200], stamp(conn), product_id))
+            log(conn, staff, "費率與折扣變更", f"「{p['name']}」備註改為：{str(note).strip()[:200] or '（空白）'}")
         if price is not None:
             if not _is_int(price) or price < 0:
                 raise PosError("售價要是 0 以上的整數")
@@ -737,8 +758,8 @@ def _check_period(body):
 
 
 def create_bundle(conn, staff, body):
-    """組合優惠：slots 每格 {scope: PRODUCTS|CATEGORY, product_ids|category, qty}。
-    SET_PERCENT 填 percent（折數）、SET_PRICE 填 price、PAIR 只要一格，percent 填第二件折數（0 = 免費）。"""
+    """組合優惠：slots 每個條件 {scope: PRODUCTS|CATEGORY, product_ids|category, qty}。
+    SET_PERCENT 填 percent（折數）、SET_PRICE 填 price、PAIR 只要一個條件，percent 填第二件折數（0 = 免費）。"""
     require(conn, staff, "MANAGE_PROMOTIONS")
     name = (body.get("name") or "").strip()[:40]
     kind = body.get("kind")
@@ -761,22 +782,22 @@ def create_bundle(conn, staff, body):
     if kind == "PAIR":
         slots = slots[:1]
     if not slots or len(slots) > 3:
-        raise PosError("請設定 1 到 3 格商品")
+        raise PosError("請設定 1 到 3 個條件")
     clean = []
     with tx(conn):
         for i, s_ in enumerate(slots, 1):
             scope = s_.get("scope") or "PRODUCTS"
             qty = 2 if kind == "PAIR" else s_.get("qty")
             if not _is_int(qty) or not 1 <= qty <= 20:
-                raise PosError(f"第 {i} 格的件數要是 1 到 20")
+                raise PosError(f"條件 {i}：件數要是 1 到 20")
             if scope == "CATEGORY":
                 if s_.get("category") not in pricing.REVENUE_CATS:
-                    raise PosError(f"第 {i} 格：分類只能選飲料食品、商品或場租")
+                    raise PosError(f"條件 {i}：分類只能選飲料食品、商品或場租")
                 clean.append((scope, s_["category"], qty, []))
             elif scope == "PRODUCTS":
                 ids = sorted({int(x) for x in (s_.get("product_ids") or []) if str(x).isdigit()})
                 if not ids:
-                    raise PosError(f"第 {i} 格請至少選一個商品")
+                    raise PosError(f"條件 {i}：請至少勾一個商品")
                 for pid in ids:
                     prod = conn.execute("select name, category from products where id = ?", (pid,)).fetchone()
                     if not prod:
@@ -1321,7 +1342,7 @@ def save_settings(conn, staff, body):
     if "day_cutoff" in body:
         v = str(body["day_cutoff"])
         if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v):
-            raise PosError("換日時間格式要像 06:00")
+            raise PosError("換日時間格式要像 00:30")
         changes.append(("day_cutoff", v))
     if "scan_volume" in body:
         v = body["scan_volume"]
@@ -1384,6 +1405,15 @@ def day_items(conn, date):
     return sorted(items.values(), key=lambda i: (i["category"], -i["amount"], i["name"]))
 
 
+def day_partners(conn, date):
+    """當天合作單位包場的時數與金額（已完成的交易），給 Sheet 月總表統計各單位來打幾小時。"""
+    rows = conn.execute("""select p.partner, sum(l.qty) hours, sum(coalesce(l.total, l.unit * l.qty)) amount
+        from transaction_lines l join transactions t on t.id = l.tx_id join products p on p.id = l.product_id
+        where t.business_date = ? and t.status = 'DONE' and l.kind = 'sale' and p.partner is not null
+        group by p.partner order by p.partner""", (date,)).fetchall()
+    return [{"partner": r["partner"], "hours": r["hours"], "amount": r["amount"]} for r in rows]
+
+
 def enqueue_day(conn, date):
     v = day_view(conn, date)
     d = v["day"]
@@ -1393,7 +1423,7 @@ def enqueue_day(conn, date):
         "day": {"float": d["float"], "other_note": d["other_note"], "coin": d["coin"], "denoms": d["denoms"]},
         "expenses": [{"category": e["category"], "amount": e["amount"], "note": e["note"] or "", "staff_name": e["staff_name"],
                       "method": e.get("method") or "現金"} for e in v["expenses"]],
-        "items": day_items(conn, date)})
+        "items": day_items(conn, date), "partners": day_partners(conn, date)})
 
 
 def sync_status(conn):

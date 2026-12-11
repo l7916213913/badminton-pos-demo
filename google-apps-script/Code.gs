@@ -21,6 +21,7 @@ var DAY_HEADERS = DAY_BASE_HEADERS.concat(['已結帳', '開店零用金', '今�
   .concat(DENOMS.map(function (d) { return d + '元張數'; }));
 var ITEM_HEADERS = ['營業日', '分類', '品名', '單價', '數量', '小計'];
 var EXPENSE_HEADERS = ['營業日', '類別', '金額', '付款方式', '備註', '登記人'];
+var PARTNER_HEADERS = ['營業日', '合作單位', '時數', '金額'];   // 合作單位包場（營收已含在場租一般）
 var FEEDBACK_HEADERS = ['編號', '時間', '類型', '內容', '回報人', '更新時間'];
 var STATUS = { DONE: '完成', VOIDED: '已作廢', CANCELLED: '已取消' };
 var CATS = { drink: '飲料食品', goods: '商品', court: '場租', plan: '方案（預收）', agency: '代收', event: '活動（暢打）' };
@@ -146,6 +147,9 @@ function upsertDay_(ss, d) {
   replaceByDate_(ss, 'POS支出', EXPENSE_HEADERS, d.business_date, (d.expenses || []).map(function (e) {
     return [d.business_date, e.category, e.amount, e.method || '現金', e.note || '', e.staff_name || ''];
   }));
+  replaceByDate_(ss, 'POS包場', PARTNER_HEADERS, d.business_date, (d.partners || []).map(function (x) {
+    return [d.business_date, x.partner, x.hours, x.amount];
+  }));
 }
 
 // 第一欄（營業日）固定成純文字，避免被 Sheet 自動轉成日期，報表公式才比得到
@@ -209,7 +213,7 @@ function buildReport_(ss, data) {
     var sh = ss.getSheetByName(name);
     if (sh && !isReport_(sh)) throw new Error('這份 Sheet 已經有不是 POS 建的「' + name + '」分頁，為了不蓋掉資料先停下來；請改名或刪掉再試');
   });
-  [['POS日結', DAY_HEADERS], ['POS日結品項', ITEM_HEADERS], ['POS支出', EXPENSE_HEADERS]].forEach(function (x) {
+  [['POS日結', DAY_HEADERS], ['POS日結品項', ITEM_HEADERS], ['POS支出', EXPENSE_HEADERS], ['POS包場', PARTNER_HEADERS]].forEach(function (x) {
     textKeyColumn_(sheet_(ss, x[0], x[1]));
   });
   var cfg = reportItems_(ss);
@@ -387,12 +391,15 @@ function buildDay_(sh, n, cfg) {
   sh.setFrozenRows(1);
 }
 
+var PARTNER_ROWS = 20;       // 月總表合作單位統計：第 39～58 列
 function buildSummary_(sh, month) {
-  var g = grid_(44, 17);
+  var rows = 38 + PARTNER_ROWS;
+  var g = grid_(rows, 17);
   g[0][0] = '羽球館｜月營運總表';
   g[1][0] = '月份'; g[1][2] = '← 改這格（例如 2026-12），1日～31日 會跟著換成那個月';
   g[1][15] = '=IF(ISNUMBER(B2),YEAR(B2),VALUE(LEFT(B2,4)))';
   g[1][16] = '=IF(ISNUMBER(B2),MONTH(B2),VALUE(MID(B2,6,2)))';
+  g[2][15] = '=TEXT(DATE(P2,Q2,1),"yyyy-mm")';   // P3：月份鍵（2026-12），給合作單位統計比對營業日開頭
   var heads = ['日期', '場租一般', '時數方案使用', '投幣機', '飲料/食品', '商品/服務', '活動/其他', '娃娃機', '使用營收', '方案預收', '支出', '實際收款', '存銀行', '現金差額'];
   heads.forEach(function (h, i) { g[2][i] = h; });
   for (var n = 1; n <= 31; n++) {
@@ -406,14 +413,22 @@ function buildSummary_(sh, month) {
   g[37][0] = '核心數字'; g[37][1] = '金額';
   [['本月使用營收', '=I35'], ['方案銷售（預收）', '=J35'], ['本月支出', '=K35'], ['本月實際收款', '=L35'], ['本月存銀行', '=M35'], ['現金短溢合計', '=N35']]
     .forEach(function (x, i) { g[38 + i][0] = x[0]; g[38 + i][1] = x[1]; });
+  // 合作單位包場：這個月有來包場的單位各一列（時數、金額），資料來自 POS包場 分頁
+  var last = 38 + PARTNER_ROWS;
+  g[37][3] = '合作單位包場'; g[37][4] = '時數'; g[37][5] = '金額';
+  g[38][3] = "=IFERROR(SORT(UNIQUE(FILTER('POS包場'!B2:B,LEFT('POS包場'!A2:A,7)=$P$3))),\"\")";
+  g[38][4] = "=ARRAYFORMULA(IF(D39:D" + last + "=\"\",\"\",SUMIFS('POS包場'!C:C,'POS包場'!B:B,D39:D" + last + ",'POS包場'!A:A,$P$3&\"*\")))";
+  g[38][5] = "=ARRAYFORMULA(IF(D39:D" + last + "=\"\",\"\",SUMIFS('POS包場'!D:D,'POS包場'!B:B,D39:D" + last + ",'POS包場'!A:A,$P$3&\"*\")))";
   sh.getRange('B2').setNumberFormat('@');
-  sh.getRange(1, 1, 44, 17).setValues(g);
+  sh.getRange(1, 1, rows, 17).setValues(g);
   sh.getRange('B2').setValue(month).setBackground('#fff2cc').setFontWeight('bold');
   sh.getRange('A1:N1').merge();
   sh.getRange('A1').setFontSize(14).setFontWeight('bold');
   sh.getRange('A3:N3').setFontWeight('bold').setBackground('#e8f0fe');
   sh.getRange('A35:N35').setFontWeight('bold');
-  sh.getRange('A38:B38').setFontWeight('bold');
+  sh.getRange('A38:F38').setFontWeight('bold');
+  sh.getRange('D38:F38').setBackground('#e8f0fe');
+  sh.getRange('E39:F' + last).setNumberFormat('#,##0');
   sh.getRange('B4:N35').setNumberFormat('#,##0'); sh.getRange('B39:B44').setNumberFormat('#,##0');
   sh.setColumnWidth(1, 130);
   sh.hideColumns(16, 2);
