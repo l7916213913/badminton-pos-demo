@@ -1,13 +1,13 @@
 # 自動測試
 
-69 個測試，分兩級：
+70 個測試，分兩級：
 
 | 級別 | 檔案 | 數量 | 範圍 | 沒過的後果 |
 | --- | --- | --- | --- | --- |
 | **核心** | `tests/test_core.py` | 36 | 算錢、結帳收款、開帳日結、資料庫升級 | **一律不准發版** |
-| 其他 | `tests/test_pos.py` | 33 | Google Sheet 回寫、管理功能、線上更新、資料遷移 | 預設不發版；確定不影響算錢時可加 `--allow-other-fail` |
+| 其他 | `tests/test_pos.py` | 34 | Google Sheet 回寫、管理功能、線上更新、資料遷移 | 預設不發版；確定不影響算錢時可加 `--allow-other-fail` |
 
-共用的測試資料（建好的資料庫、三位測試人員、假日期）在 `tests/fixtures.py`。測試只用 Python 標準函式庫，不連網路、不碰正式資料庫：每個測試開一個暫存 SQLite，Google Sheet 和 GitHub 都用假的回應代替。
+共用的測試資料（建好的資料庫、三位測試人員、假日期）在 `tests/fixtures.py`。測試只用 Python 標準函式庫，不連網路、不碰正式資料庫：每個測試開一個暫存 SQLite，Google Sheet 和 GitHub 都用假的回應代替；Code.gs 用 `tests/gas_harness.js` 在 node 裡配假的試算表執行。
 
 ## 怎麼跑
 
@@ -81,7 +81,7 @@ py -3 -m unittest discover -s tests        # 全部（約 8 秒）
 | --- | --- |
 | old_database_upgrades_without_losing_data | 舊版資料庫升級後資料一筆不少，重跑不出錯 |
 
-## 其他（33）
+## 其他（34）
 
 | 範圍 | 測試 | 確認的事 |
 | --- | --- | --- |
@@ -95,6 +95,7 @@ py -3 -m unittest discover -s tests        # 全部（約 8 秒）
 | | very_old_sheet_without_info | 沒有版本號的舊版也提示更新 |
 | | network_failure_is_reported_not_raised | 連不到只回報，不讓 POS 掛掉 |
 | | no_sheet_configured | 沒設定 Sheet 時不動作 |
+| Sheet 程式實際執行 | pos_payloads_write_into_sheet | 用 node 真的跑 Code.gs（假的試算表）：交易、作廢、日結、支出、問題回報寫得進去，重送不重複，月報表建得起來；抓「少了變數定義」這種只有執行才會壞的錯（需要 node） |
 | 商品與人員 | delete_only_unused_products_and_staff | 沒用過的才能刪 |
 | | deleted_seed_products_do_not_come_back | 刪掉的預設品項不會跑回來 |
 | | import_products_all_or_nothing | 匯入有錯整批不匯 |

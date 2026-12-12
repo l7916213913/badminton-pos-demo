@@ -544,3 +544,49 @@ class SheetCodeUpdateTest(FlowBase):
         with db.tx(self.c):
             service.set_setting(self.c, "sheet_endpoint", "")
         self.assertIsNone(sheet_sync.check_code(self.c, threading.Lock()))
+
+
+class AppsScriptRunTest(FlowBase):
+    """真的執行 Code.gs（node + 假的試算表）：POS 送出去的交易、日結、問題回報都要寫得進去，月報表要建得起來。
+    只做語法檢查抓不到「少了變數定義」這種執行時才壞的錯（1.0.20261212.1411 就是少了 TX_HEADERS）。"""
+
+    def run_gas(self, calls):
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        self.assertTrue(node, "這個測試需要 node（https://nodejs.org）")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        r = subprocess.run([node, os.path.join(root, "tests", "gas_harness.js"), os.path.join(root, "google-apps-script", "Code.gs")],
+                           input=json.dumps(calls, ensure_ascii=False), capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_pos_payloads_write_into_sheet(self):
+        self.open()
+        code = lambda n: self.c.execute("select barcode from products where name = ?", (n,)).fetchone()[0]
+        sold = self.sell(self.pt, code("可樂"), code("可樂"))
+        voided = self.sell(self.pt, code("冰鎮紅茶"))
+        service.void(self.c, self.boss, voided["id"], "刷錯")
+        service.add_expense(self.c, self.pt, "耗材", 120, "衛生紙")
+        service.create_feedback(self.c, self.pt, "系統問題", "掃描槍有時候沒反應")
+        service.close_day(self.c, self.pt)
+        actions = {"transaction": "upsertTransaction", "day": "upsertDay", "feedback": "upsertFeedback"}
+        rows = self.c.execute("select kind, payload from outbox order by id").fetchall()
+        calls = [{"action": "ping"}, {"action": "info"}]
+        calls += [{"action": actions[r["kind"]], "data": json.loads(r["payload"])} for r in rows]
+        calls += [calls[2]]                                                   # 重送同一張單：覆寫不重複
+        calls += [{"action": "buildReport", "data": {"month": "2026-11"}}, {"action": "info"}]
+        out = self.run_gas(calls)
+        for c, r in zip(calls, out["results"]):
+            self.assertTrue(r.get("ok"), f"{c['action']} 失敗：{r.get('error')}")
+        self.assertEqual(out["results"][1]["version"], sheet_sync.local_code_version())
+        tx = out["sheets"]["POS交易"]
+        self.assertEqual(tx[0][0], "單號")
+        self.assertEqual(sorted(r[0] for r in tx[1:]), sorted([sold["id"], voided["id"]]))
+        self.assertEqual(next(r[2] for r in tx[1:] if r[0] == voided["id"]), "已作廢")
+        self.assertEqual([r[2] for r in out["sheets"]["POS明細"][1:] if r[0] == sold["id"]], ["可樂"])
+        self.assertEqual([r[0] for r in out["sheets"]["POS日結"][1:]], ["2026-11-24"])
+        self.assertEqual(out["sheets"]["POS支出"][1][2], 120)
+        self.assertEqual(out["sheets"]["POS問題回報"][1][3], "掃描槍有時候沒反應")
+        self.assertIn("月總表", out["sheets"])
+        self.assertIn("reportMonth", out["results"][-1])                     # 月份是公式，假試算表不會算，只確認有回

@@ -180,13 +180,13 @@ flowchart TD
 flowchart TD
     A["改程式"] --> C{"核心測試 36 個<br>算錢、結帳、開帳日結、資料庫升級"}
     C -->|"沒全過"| X["停：一律不准發版"]
-    C -->|"全過"| O{"其他測試 33 個<br>Sheet 回寫、線上更新、管理功能"}
+    C -->|"全過"| O{"其他測試 34 個<br>Sheet 回寫、線上更新、管理功能"}
     O -->|"沒全過"| Y["停：確認不影響算錢<br>才可加 --allow-other-fail"]
     O -->|"全過"| P["打包＋SHA-256"] --> R["GitHub Release"]
     R --> U["店裡 POS 下載、比對 SHA-256<br>不符就不更新；更新前先備份，可還原"]
 ```
 
-- **69 個自動測試**：只用 Python 標準函式庫，每個測試用獨立的暫存資料庫，Google Sheet 與 GitHub 都用假的回應，不碰真資料。每個測試在測什麼見 [docs/TESTS.md](docs/TESTS.md)。
+- **70 個自動測試**：只用 Python 標準函式庫，每個測試用獨立的暫存資料庫，Google Sheet 與 GitHub 都用假的回應，不碰真資料。每個測試在測什麼見 [docs/TESTS.md](docs/TESTS.md)。
 - **實際執行到的程式行數**（`py -3 tools/coverage_report.py` 量的，不用另外裝套件）：
 
 | 檔案 | 內容 | 核心測試 | 全部測試 |
