@@ -6,12 +6,11 @@
  * 所以只要部署者對那份 Sheet 有「編輯」權限就能寫入，不需要開放「知道連結的人可編輯」。
  * 金鑰放在：專案設定 → 指令碼屬性 → POS_TOKEN（不要寫在程式碼裡）。
  *
- * 自動更新：POS 更新後會用 selfUpdate 把新版 Code.gs 推上來並重新部署（同一個網址）。
- * 需要部署者開啟「Google Apps Script API」，並用新版 appsscript.json 授權過一次。
+ * 更新：POS 設定頁會比對版本；Sheet 上比較舊時，照設定頁三步（複製 Code.gs → 貼上存檔 → 部署新版本）。
  * 改了這支程式就把 CODE_VERSION 加 1，POS 才知道 Sheet 上的是舊版。
  */
-var CODE_VERSION = 3;
-var TX_HEADERS = ['單號', '營業日', '狀態', '完成時間', '付款方式', '應收', '品項小計', '議價折抵', '折扣原因', '停車代收', '會員', '收銀員', '作廢時間', '作廢人', '更新時間', '組合折扣', '套用組合', '作廢原因'];
+var CODE_VERSION = 4;
+
 // POS停車：停車費是幫停車場代收（每小時 30、最多 90），月底整筆繳給停車場。欄位之後照館方停車表再對。
 var PARKING_HEADERS = ['單號', '營業日', '完成時間', '停車時數', '停車費', '狀態', '收銀員', '更新時間'];
 var LINE_HEADERS = ['單號', '序', '品名', '分類', '類型', '原價', '成交價', '數量', '小計', '套用折扣', '組合名稱'];
@@ -42,7 +41,6 @@ function doPost(e) {
     try {
       if (body.action === 'ping') return json_({ ok: true, title: ss.getName() });
       if (body.action === 'info') return json_(info_(ss));
-      if (body.action === 'selfUpdate') return json_(selfUpdate_(body.data || {}));
       if (body.action === 'upsertTransaction') { upsertTransaction_(ss, body.data); return json_({ ok: true }); }
       if (body.action === 'upsertDay') { upsertDay_(ss, body.data); return json_({ ok: true }); }
       if (body.action === 'upsertFeedback') { upsertFeedback_(ss, body.data); return json_({ ok: true }); }
@@ -56,55 +54,15 @@ function doPost(e) {
   }
 }
 
-// ---------- 自動更新 ----------
-var SCRIPT_API = 'https://script.googleapis.com/v1/projects/';
-
-function scriptApi_(method, path, payload) {
-  var opt = { method: method, muteHttpExceptions: true, contentType: 'application/json',
-              headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() } };
-  if (payload) opt.payload = JSON.stringify(payload);
-  var res = UrlFetchApp.fetch(SCRIPT_API + ScriptApp.getScriptId() + path, opt);
-  var data = JSON.parse(res.getContentText() || '{}');
-  if (res.getResponseCode() >= 300) {
-    var msg = (data.error && data.error.message) || ('HTTP ' + res.getResponseCode());
-    if (/has not been used|is disabled|SERVICE_DISABLED|User has not enabled/i.test(msg)) msg = '還沒開啟 Google Apps Script API';
-    else if (/insufficient|scope|PERMISSION_DENIED/i.test(msg)) msg = '權限不足：請貼上新版 appsscript.json 後重新部署並授權';
-    throw new Error(msg);
-  }
-  return data;
-}
-
-// POS 用來判斷要不要推新版：版本、能不能自動更新、月報表目前顯示哪個月
+// POS 用來比對版本：版本、專案 ID（設定頁直接連過來）、月報表目前顯示哪個月（更新後照原月份重建）
 function info_(ss) {
-  var out = { ok: true, version: CODE_VERSION, scriptId: ScriptApp.getScriptId(), title: ss.getName(), canSelfUpdate: false, reason: '' };
-  try { scriptApi_('get', ''); out.canSelfUpdate = true; } catch (err) { out.reason = String(err && err.message || err); }
+  var out = { ok: true, version: CODE_VERSION, scriptId: ScriptApp.getScriptId(), title: ss.getName() };
   var sh = ss.getSheetByName('月總表');
   if (sh && isReport_(sh)) {
     var y = sh.getRange('P2').getValue(), m = sh.getRange('Q2').getValue();
     if (y && m) out.reportMonth = y + '-' + ('0' + m).slice(-2);
   }
   return out;
-}
-
-// 換掉自己的程式、建新版本、把 POS 正在用的那個部署指到新版本（網址不變）
-function selfUpdate_(data) {
-  var files = data.files || [];
-  if (!data.deploymentId || !files.some(function (f) { return f.name === 'Code'; }) || !files.some(function (f) { return f.name === 'appsscript'; })) {
-    throw new Error('更新資料不完整');
-  }
-  var scopes = function (src) { return ((JSON.parse(src || '{}').oauthScopes) || []).slice().sort().join(' '); };
-  var current = scriptApi_('get', '/content').files || [];
-  var oldManifest = current.filter(function (f) { return f.name === 'appsscript'; })[0];
-  var newManifest = files.filter(function (f) { return f.name === 'appsscript'; })[0];
-  if (!oldManifest || scopes(oldManifest.source) !== scopes(newManifest.source)) {
-    throw new Error('新版需要不同的權限，不能自動更新：請照 POS 設定頁的步驟手動貼上並重新授權');
-  }
-  scriptApi_('put', '/content', { files: files });
-  var v = scriptApi_('post', '/versions', { description: 'POS 自動更新 ' + (data.label || '') });
-  scriptApi_('put', '/deployments/' + data.deploymentId, { deploymentConfig: {
-    scriptId: ScriptApp.getScriptId(), versionNumber: v.versionNumber, manifestFileName: 'appsscript',
-    description: 'POS 自動更新 ' + (data.label || '') } });
-  return { ok: true, versionNumber: v.versionNumber, from: CODE_VERSION };
 }
 
 function json_(obj) {

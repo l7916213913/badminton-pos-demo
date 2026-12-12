@@ -15,24 +15,20 @@
 <h2>權限只要一條規則</h2>
 <p class="note">部署 Apps Script 的那個 Google 帳號，必須對要寫入的 Sheet 有「<b>編輯者</b>」權限。自己建的 Sheet 本來就是擁有者，什麼都不用開。別人的 Sheet 請對方用「共用」把你的帳號加成編輯者。</p>
 
-<h2>一次性設定（約 5 分鐘）</h2>
+<h2>一次性設定（約 5 分鐘，照順序按）</h2>
+<p class="small muted">要貼的東西都用下面的按鈕複製，不用去安裝資料夾開檔。複製按鈕要先在 POS 用店長以上的帳號登入。</p>
 <ol>
-  <li>開 <a href="https://script.google.com/" target="_blank" rel="noopener">script.google.com</a> →「新專案」，專案名稱取「羽球館 POS 回寫」。</li>
-  <li>先到 <a href="https://script.google.com/home/usersettings" target="_blank" rel="noopener">Apps Script 使用者設定</a> 把「Google Apps Script API」切成「開啟」（之後 POS 才能自動更新這支程式）。</li>
-  <li>把專案裡的程式全部刪掉，貼上 POS 資料夾裡 <code>google-apps-script\Code.gs</code> 的內容，存檔。</li>
-  <li>左邊齒輪「專案設定」→ 勾「在編輯器中顯示『appsscript.json』資訊清單檔案」；回編輯器把 <code>appsscript.json</code> 整份換成 POS 資料夾裡 <code>google-apps-script\appsscript.json</code> 的內容，存檔。</li>
-  <li>左邊齒輪「專案設定」→ 最下面「指令碼屬性」→ 新增：屬性 <code>POS_TOKEN</code>，值自己打一串長一點的英數字（這就是金鑰，不要給別人、不要貼在聊天或筆記）。</li>
-  <li>右上「部署」→「新增部署作業」→ 類型選「網頁應用程式」：
-    <ul><li>執行身分：<b>我</b></li><li>誰可以存取：<b>任何人</b>（沒有金鑰的請求會被拒絕，看不到也寫不進資料）</li></ul>
-    按「部署」，第一次會要你授權 Google 帳號，選「進階 → 前往（不安全）→ 允許」。</li>
-  <li>複製「網頁應用程式網址」（<code>https://script.google.com/macros/s/…/exec</code>）。</li>
-  <li>建一份新的 Google Sheet 當測試用，複製它的網址。</li>
-  <li>回 POS「設定」→「Google Sheet 即時回寫」：貼上 Sheet 網址、Apps Script 網址、金鑰，按「測試連線並切換」。成功會顯示 Sheet 名稱。</li>
+  <li><a href="https://script.google.com/create" target="_blank" rel="noopener">開一個新的 Apps Script 專案</a> → 左上「未命名的專案」改名「羽球館 POS 回寫」。</li>
+  <li>左邊齒輪「專案設定」→ 勾「在編輯器中顯示『appsscript.json』資訊清單檔案」。</li>
+  <li>回編輯器，左邊點 <code>Code.gs</code> → 編輯區 Ctrl+A → <button type="button" class="small" data-copy="Code">複製 Code.gs</button> → Ctrl+V。</li>
+  <li>左邊點 <code>appsscript.json</code> → Ctrl+A → <button type="button" class="small" data-copy="appsscript">複製 appsscript.json</button> → Ctrl+V → Ctrl+S 存檔。</li>
+  <li>金鑰：<button type="button" class="small" data-token>產生金鑰並複製</button> → 左邊齒輪「專案設定」→ 最下面「指令碼屬性」→ 新增：屬性填 <code>POS_TOKEN</code>，值 Ctrl+V → 儲存。<b>同一串等一下也要貼到 POS</b>，先別複製別的東西。</li>
+  <li>右上「部署」→「新增部署作業」→ 齒輪選「網頁應用程式」→ 執行身分「<b>我</b>」、誰可以存取「<b>任何人</b>」→ 部署。跳出授權就選帳號 →「進階 → 前往（不安全）」→「允許」（只要編輯 Sheet 的權限）。最後複製「網頁應用程式網址」（<code>https://script.google.com/macros/s/…/exec</code>）。</li>
+  <li>回 POS「設定 → Google Sheet 與更新」：貼上 Sheet 網址、Apps Script 網址、金鑰（剛剛產生的那串），按「測試連線並切換」。成功會顯示 Sheet 名稱。</li>
 </ol>
+<p class="small muted">沒有現成的 Sheet 就先<a href="https://sheets.new" target="_blank" rel="noopener">開一份新的</a>，複製網址。部署的 Google 帳號要能編輯那份 Sheet。</p>
 <p>之後第一次寫入時，Sheet 會自動多出分頁：<b>POS交易</b>（一單一列）、<b>POS明細</b>（每個品項一列）、<b>POS日結</b>（一個營業日一列，欄位跟館方「每日結帳」表底部的摘要列一樣：場租一般、方案使用、投幣機、飲料食品、商品、活動其他、娃娃機、使用營收、方案預收、支出、實際收款、存銀行、現金差額、備註）、<b>POS問題回報</b>（問題回報頁送出的內容）。</p>
-<p class="note"><b>自動更新</b>：照上面做完，之後 POS 線上更新時會自動把新版程式推到 Sheet、重新部署（網址不變）並重建月報表。舊版部署的人，到 POS「設定 → Google Sheet 與更新」照「開啟自動更新」的步驟做一次就好，那裡有可以直接點的網址和複製按鈕。</p>
-<p class="note"><b>已經部署過舊版的人</b>：Code.gs 新增了「問題回報」「組合折扣」欄位，以及館方格式的月報表（日結會多寫「POS日結品項」「POS支出」兩個分頁，「POS日結」多的欄位加在最後面，舊欄位不動），請把新版 <code>google-apps-script\Code.gs</code> 整份貼上存檔，再「部署 → 管理部署作業 → 編輯 → 版本選新版本」。沒更新前，交易照常回寫，只有問題回報會先擱著，更新後到設定頁按「立刻重送」就會補上。</p>
-
+<p class="note"><b>之後 Sheet 程式有新版</b>：POS 設定頁會顯示「Sheet 程式是舊版」，照那裡的三步做（打開專案 → 複製 Code.gs 貼上存檔 → 部署新版本），網址不變。做完按「檢查 Sheet 程式」，POS 會照原本的月份重建月報表。</p>
 <h2>換一份 Sheet</h2>
 <p>只要在設定頁貼上新的 Sheet 網址按「測試連線並切換」，Apps Script 網址和金鑰留空就會沿用。測試成功才會切換，失敗不會動到原本的設定。切換後會把當天的交易重送到新表；更早的歷史不會自動搬。</p>
 
@@ -42,9 +38,29 @@
   <li>同一張單重送不會變成兩列：Sheet 用單號覆寫。</li>
   <li>顯示「金鑰不正確」：確認指令碼屬性 <code>POS_TOKEN</code> 和設定頁填的一樣。</li>
   <li>顯示沒有權限或找不到檔案：確認部署帳號對 Sheet 是編輯者（見上面那條規則）。</li>
-  <li>改過 Code.gs 後要「部署 → 管理部署作業 → 編輯 → 版本選新版本」才會生效，網址不變。</li>
+  <li>改過 Code.gs 後要「部署 → 管理部署作業 → 鉛筆 → 版本選建立新版本 → 部署」才會生效，網址不變。</li>
   <li>月報表：POS「系統設定 → Google Sheet」按「建立／更新月報表」，Sheet 會多出「月總表」「1日～31日」「報表品項」。換月份改月總表 B2；報表數字在當天日結後才會出現。</li>
 </ul>
 </main></div>
+<script>
+let lastToken = '';
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const old = b.textContent;
+  try {
+    if (b.dataset.copy) {
+      const r = await fetch('/api/sheet/code/source', { credentials: 'same-origin' });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || '請先用店長以上的帳號登入 POS');
+      await navigator.clipboard.writeText(d.files[b.dataset.copy]);
+    } else if ('token' in b.dataset) {
+      const a = new Uint8Array(24); crypto.getRandomValues(a);
+      lastToken = Array.from(a, x => 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[x % 56]).join('');
+      await navigator.clipboard.writeText(lastToken);
+    } else return;
+    b.textContent = '已複製 ✓'; setTimeout(() => { b.textContent = old; }, 2500);
+  } catch (err) { alert(err.message || err); }
+});
+</script>
 </body>
 </html>

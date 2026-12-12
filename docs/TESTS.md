@@ -89,11 +89,11 @@ py -3 -m unittest discover -s tests        # 全部（約 8 秒）
 | | sheet_flush_sends_retries_and_skips_unsupported | 送出、失敗重試、舊版 Sheet 程式先跳過 |
 | | day_payload_has_items_and_expenses | 日結資料、建月報表、可編輯版 |
 | | partner_hours_in_day_payload | 合作單位包場時數送到 Sheet |
-| Sheet 程式自動更新 | deployment_id_from_url | 從網址取出部署 ID |
-| | outdated_sheet_is_updated_and_report_rebuilt | 舊版自動更新並重建報表 |
+| Sheet 程式版本 | outdated_sheet_shows_manual_steps | 舊版只提示三步手動更新，不自己推程式 |
+| | report_rebuilt_once_after_manual_update | 手動更新上來後照原月份重建一次月報表 |
 | | up_to_date_does_nothing | 已是最新版不動 |
-| | old_sheet_without_api_needs_manual_steps | 沒開 API 時改顯示手動步驟 |
-| | failed_push_is_reported_not_raised | 推送失敗只回報，不讓 POS 掛掉 |
+| | very_old_sheet_without_info | 沒有版本號的舊版也提示更新 |
+| | network_failure_is_reported_not_raised | 連不到只回報，不讓 POS 掛掉 |
 | | no_sheet_configured | 沒設定 Sheet 時不動作 |
 | 商品與人員 | delete_only_unused_products_and_staff | 沒用過的才能刪 |
 | | deleted_seed_products_do_not_come_back | 刪掉的預設品項不會跑回來 |

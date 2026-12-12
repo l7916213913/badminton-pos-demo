@@ -85,7 +85,7 @@ def build_report(conn, month, editable=False):
     return out
 
 
-# ---------- Sheet 程式（Code.gs）自動更新 ----------
+# ---------- Sheet 程式（Code.gs）版本比對 ----------
 @functools.lru_cache(maxsize=1)   # 程式檔只會在更新後重開時換掉
 def local_code_version():
     m = re.search(r"var CODE_VERSION = (\d+);", (CODE_DIR / "Code.gs").read_text(encoding="utf-8"))
@@ -97,11 +97,6 @@ def code_files():
             {"name": "appsscript", "type": "JSON", "source": (CODE_DIR / "appsscript.json").read_text(encoding="utf-8")}]
 
 
-def deployment_id(endpoint):
-    m = re.search(r"/macros/(?:[^/]+/)*s/([^/]+)/exec", endpoint or "")
-    return m.group(1) if m else None
-
-
 def _save_code_status(conn, lock, status):
     status["checked_at"] = service.stamp(conn)
     with lock:
@@ -109,47 +104,37 @@ def _save_code_status(conn, lock, status):
             service.set_setting(conn, "sheet_code", json.dumps(status, ensure_ascii=False))
 
 
-def check_code(conn, lock, update=True):
-    """看 Sheet 上的 Code.gs 是第幾版；比這版 POS 附的舊、又已開啟自動更新，就推新版並重建月報表。
+def check_code(conn, lock):
+    """看 Sheet 上的 Code.gs 是第幾版。比這版 POS 附的舊，設定頁就顯示三步手動更新；
+    剛從舊版更新上來（上次檢查還是舊版、這次已是新版），照 Sheet 原本顯示的月份重建月報表。
     結果存在設定 sheet_code，設定頁顯示用。失敗不影響交易回寫。"""
     with lock:
         endpoint, token, sheet_url = config(conn)
+        prev = json.loads(service.get_setting(conn, "sheet_code") or "null") or {}
     if not (endpoint and token and sheet_url):
         return None
     base = {"token": token, "sheetUrl": sheet_url}
     local = local_code_version()
-    status = {"local": local, "remote": None, "can_self_update": False, "reason": "", "script_id": None, "state": "checking", "message": ""}
+    status = {"local": local, "remote": None, "script_id": prev.get("script_id"), "state": "checking", "message": ""}
     try:
         try:
             info = call_sheet(endpoint, {**base, "action": "info"})
         except RuntimeError as exc:
             if "不支援的動作" not in str(exc):
                 raise
-            info = {"version": 0, "canSelfUpdate": False, "reason": "Sheet 上是還沒有自動更新功能的舊版"}
-        status.update(remote=info.get("version", 0), can_self_update=bool(info.get("canSelfUpdate")),
-                      reason=info.get("reason") or "", script_id=info.get("scriptId"))
-        if status["remote"] >= local:
-            status.update(state="ok", message="Sheet 程式是最新版")
-        elif not status["can_self_update"]:
-            status.update(state="manual", message="Sheet 程式比較舊，要照下面的步驟手動更新一次")
-        elif not update:
-            status.update(state="outdated", message="有新版 Sheet 程式，按「檢查並更新」就會推上去")
+            info = {"version": 0}
+        status.update(remote=info.get("version", 0), script_id=info.get("scriptId") or status["script_id"])
+        if status["remote"] < local:
+            status.update(state="manual", message=f"Sheet 程式是舊版，照下面三步更新到第 {local} 版")
         else:
-            dep = deployment_id(endpoint)
-            if not dep:
-                raise RuntimeError("看不懂 Apps Script 網址，請確認是「…/macros/s/…/exec」")
-            call_sheet(endpoint, {**base, "action": "selfUpdate", "data": {"files": code_files(), "deploymentId": dep, "label": f"v{local}"}}, timeout=120)
-            after = call_sheet(endpoint, {**base, "action": "info"})
-            status["remote"] = after.get("version", 0)
-            if status["remote"] < local:
-                raise RuntimeError("推上去了，但 Sheet 還是回報舊版，請到 Apps Script「管理部署作業」確認")
-            status.update(state="updated", message=f"已自動更新到第 {local} 版")
-            month = after.get("reportMonth")
-            if month:
+            status.update(state="ok", message="Sheet 程式是最新版")
+            was = prev.get("remote")
+            month = info.get("reportMonth")
+            if was is not None and was < local and month:
                 build_report(conn, month)   # 版面可能改了：照原本顯示的月份重建一次
-                status["message"] += f"，並重建 {month} 月報表"
+                status["message"] = f"已更新到第 {status['remote']} 版，並重建 {month} 月報表"
     except (RuntimeError, service.PosError) as exc:
-        status.update(state="failed", message=f"Sheet 程式檢查或更新失敗：{exc}")
+        status.update(state="failed", message=f"Sheet 程式檢查失敗：{exc}")
     except NET_ERRORS:
         status.update(state="failed", message="連不到 Apps Script（網路斷了或網址有誤），稍後會自動再試")
     _save_code_status(conn, lock, status)

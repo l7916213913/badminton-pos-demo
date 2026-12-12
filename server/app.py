@@ -227,10 +227,10 @@ def route(method, path, staff, body, query, token):
         r = sheet_sync.check_code(c, contextlib.nullcontext())
         if r is None:
             raise PosError("請先設定 Google Sheet")
-        if r["state"] == "updated":
-            s.log(c, staff, "系統設定", f"Sheet 程式自動更新到第 {r['local']} 版")
+        if r["message"].startswith("已更新"):
+            s.log(c, staff, "系統設定", r["message"])
         return {"code": r}
-    if key == ("GET", "/api/sheet/code/source"):   # 手動更新用：讓老闆一鍵複製
+    if key == ("GET", "/api/sheet/code/source"):   # 更新 Sheet 程式用：一鍵複製 Code.gs／appsscript.json
         s.require(c, staff, "MANAGE_SETTINGS")
         return {"files": {f["name"]: f["source"] for f in sheet_sync.code_files()}}
     if key == ("POST", "/api/sync/retry"):

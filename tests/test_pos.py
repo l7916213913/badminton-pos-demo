@@ -481,7 +481,7 @@ class UpdaterTest(FlowBase):
 
 
 class SheetCodeUpdateTest(FlowBase):
-    """Sheet 上的 Code.gs 比較舊時：能自動更新就推新版並照原月份重建月報表，不能就提示手動步驟。"""
+    """Sheet 上的 Code.gs 比較舊時提示三步手動更新；手動更新上來後照原月份重建月報表。"""
     EP = "https://script.google.com/macros/s/FAKE-DEPLOY-ID/exec"
 
     def setUp(self):
@@ -494,58 +494,51 @@ class SheetCodeUpdateTest(FlowBase):
         self.calls = []
         self.addCleanup(setattr, sheet_sync, "call_sheet", self.real)
 
-    def fake(self, remote, can=True, after=None, unsupported_info=False):
-        state = {"v": remote}
-        local = sheet_sync.local_code_version()
-
+    def fake(self, remote, unsupported_info=False):
         def call(ep, body, timeout=30):
             self.calls.append(body)
-            a = body["action"]
-            if a == "info":
+            if body["action"] == "info":
                 if unsupported_info:
                     raise RuntimeError("不支援的動作")
-                return {"ok": True, "version": state["v"], "canSelfUpdate": can, "scriptId": "SID", "reportMonth": "2026-11",
-                        "reason": "" if can else "還沒開啟 Google Apps Script API"}
-            if a == "selfUpdate":
-                state["v"] = local if after is None else after
-                return {"ok": True}
+                return {"ok": True, "version": remote, "scriptId": "SID", "reportMonth": "2026-11"}
             return {"ok": True}
         sheet_sync.call_sheet = call
 
-    def test_deployment_id_from_url(self):
-        self.assertEqual(sheet_sync.deployment_id(self.EP), "FAKE-DEPLOY-ID")
-        self.assertEqual(sheet_sync.deployment_id("https://script.google.com/a/macros/example.com/s/ABC/exec"), "ABC")
-        self.assertIsNone(sheet_sync.deployment_id("https://script.google.com/home"))
+    def check(self):
+        return sheet_sync.check_code(self.c, threading.Lock())
 
-    def test_outdated_sheet_is_updated_and_report_rebuilt(self):
+    def test_outdated_sheet_shows_manual_steps(self):
         self.fake(remote=1)
-        r = sheet_sync.check_code(self.c, threading.Lock())
-        self.assertEqual((r["state"], r["remote"], r["local"]), ("updated", sheet_sync.local_code_version(), sheet_sync.local_code_version()))
-        upd = next(b for b in self.calls if b["action"] == "selfUpdate")["data"]
-        self.assertEqual(upd["deploymentId"], "FAKE-DEPLOY-ID")
-        self.assertEqual({f["name"] for f in upd["files"]}, {"Code", "appsscript"})
+        r = self.check()
+        self.assertEqual((r["state"], r["remote"], r["script_id"]), ("manual", 1, "SID"))   # 設定頁直接連到專案
+        self.assertEqual([b["action"] for b in self.calls], ["info"])                     # 不會自己推程式
+        self.assertEqual(service.sync_status(self.c)["code"]["state"], "manual")
+
+    def test_report_rebuilt_once_after_manual_update(self):
+        local = sheet_sync.local_code_version()
+        self.fake(remote=local - 1); self.check()
+        self.fake(remote=local)
+        r = self.check()
+        self.assertEqual(r["state"], "ok")
+        self.assertIn("重建 2026-11 月報表", r["message"])
         self.assertEqual(next(b for b in self.calls if b["action"] == "buildReport")["data"], {"month": "2026-11"})   # 照原本的月份
-        self.assertEqual(service.sync_status(self.c)["code"]["state"], "updated")
+        self.calls.clear()
+        self.check()                                                                        # 已經是新版：只看版本
+        self.assertEqual([b["action"] for b in self.calls], ["info"])
 
     def test_up_to_date_does_nothing(self):
         self.fake(remote=sheet_sync.local_code_version())
-        self.assertEqual(sheet_sync.check_code(self.c, threading.Lock())["state"], "ok")
+        self.assertEqual(self.check()["state"], "ok")
         self.assertEqual([b["action"] for b in self.calls], ["info"])
 
-    def test_old_sheet_without_api_needs_manual_steps(self):
+    def test_very_old_sheet_without_info(self):
         self.fake(remote=0, unsupported_info=True)
-        r = sheet_sync.check_code(self.c, threading.Lock())
-        self.assertEqual((r["state"], r["remote"], r["can_self_update"]), ("manual", 0, False))
-        self.fake(remote=1, can=False)
-        self.assertEqual(sheet_sync.check_code(self.c, threading.Lock())["state"], "manual")
-        self.assertNotIn("selfUpdate", [b["action"] for b in self.calls])
+        r = self.check()
+        self.assertEqual((r["state"], r["remote"]), ("manual", 0))
 
-    def test_failed_push_is_reported_not_raised(self):
-        self.fake(remote=1, after=1)   # 推了但 Sheet 還是回報舊版
-        r = sheet_sync.check_code(self.c, threading.Lock())
-        self.assertEqual(r["state"], "failed")
+    def test_network_failure_is_reported_not_raised(self):
         sheet_sync.call_sheet = lambda ep, body, timeout=30: (_ for _ in ()).throw(OSError("斷網"))
-        self.assertEqual(sheet_sync.check_code(self.c, threading.Lock())["state"], "failed")
+        self.assertEqual(self.check()["state"], "failed")
 
     def test_no_sheet_configured(self):
         with db.tx(self.c):

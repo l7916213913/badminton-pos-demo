@@ -282,7 +282,7 @@
       <p class="small muted" style="margin-top:8px">每次日結後自動備份一份到本機 backups 資料夾，再複製到額外資料夾；資料夾不在（隨身碟沒插）只會提醒，不影響營業。</p></section>`;
   }
 
-  // Sheet 程式（Code.gs）版本與自動更新；還沒開啟自動更新時，給老闆一步一步點的網址
+  // Sheet 程式（Code.gs）版本：Sheet 上比較舊時給三步手動更新，要貼的東西都在這裡一鍵複製
   function codeBlock(sync) {
     const c = sync.code, local = sync.code_local;
     if (local == null) return '';
@@ -290,23 +290,22 @@
     const bad = c && (c.state === 'failed' || c.state === 'manual');
     const msg = c && c.message ? `<p class="small" ${bad ? 'style="color:var(--warn)"' : ''}>${esc(c.message)}${c.checked_at ? `（${esc(c.checked_at.slice(5, 16))} 檢查）` : ''}</p>` : '';
     const project = c && c.script_id
-      ? `<a href="https://script.google.com/d/${encodeURIComponent(c.script_id)}/edit" target="_blank" rel="noopener">打開這份 Sheet 的 Apps Script 專案</a>`
-      : '打開這份 Sheet，上方選單「擴充功能 → Apps Script」';
-    const steps = c && c.can_self_update ? `<p class="okbox small">自動更新已開啟：POS 更新後會自動把新版程式推到 Sheet（網址不變），推完照原本的月份重建月報表，不用再動手。</p>`
-      : `<div class="notice small"><b>開啟自動更新（只要做一次，用部署 Apps Script 的那個 Google 帳號）</b>
-        <ol style="margin:6px 0 0 18px;padding:0">
-          <li><a href="https://script.google.com/home/usersettings" target="_blank" rel="noopener">打開 Apps Script 使用者設定</a>，把「Google Apps Script API」切成「開啟」。</li>
+      ? `<a href="https://script.google.com/d/${encodeURIComponent(c.script_id)}/edit" target="_blank" rel="noopener">打開 Sheet 回寫程式（Apps Script 專案）</a>`
+      : '到 <a href="https://script.google.com/home" target="_blank" rel="noopener">script.google.com</a> 打開部署 POS 回寫的那個專案（通常叫「羽球館 POS 回寫」）';
+    const steps = `<ol style="margin:6px 0 0 18px;padding:0">
           <li>${project}。</li>
-          <li>左邊「專案設定」（齒輪）→ 勾「在編輯器中顯示『appsscript.json』資訊清單檔案」。</li>
-          <li>回到「編輯器」，把 <code>Code.gs</code> 和 <code>appsscript.json</code> 的內容整份換成新版，按存檔：
-            <button type="button" class="small" data-copycode="Code">複製 Code.gs</button>
-            <button type="button" class="small" data-copycode="appsscript">複製 appsscript.json</button></li>
-          <li>右上「部署 → 管理部署作業 → 編輯（鉛筆）→ 版本選『新版本』→ 部署」。跳出授權就按「允許」，會多要「管理 Apps Script 專案」的權限，自動更新要用。</li>
-          <li>回來按下面的「檢查並更新 Sheet 程式」，看到「自動更新已開啟」就完成了。</li>
-        </ol></div>`;
+          <li>左邊點 <code>Code.gs</code> → 編輯區按 Ctrl+A → <button type="button" class="small" data-copycode="Code">複製 Code.gs</button> → Ctrl+V → Ctrl+S 存檔。</li>
+          <li>右上「部署 → 管理部署作業 → 鉛筆 → 版本選『建立新版本』→ 部署」。用鉛筆改原本的，不要新增，網址才不會變。</li>
+        </ol>
+        <p style="margin:6px 0 0">做完回來按「檢查 Sheet 程式」，變成最新版後 POS 會照原本的月份重建月報表。</p>
+        <p class="muted" style="margin:6px 0 0">回寫程式是獨立的 Apps Script 專案，不在 Sheet 裡：從 Sheet「擴充功能 → Apps Script」打開會是空的「未命名專案」，不要用那個。
+          很少用到：設定教學說要換 <code>appsscript.json</code> 時，同樣在左邊點它 → Ctrl+A → <button type="button" class="small" data-copycode="appsscript">複製 appsscript.json</button> → Ctrl+V → 存檔。</p>`;
+    const body = c && c.state === 'manual'
+      ? `<div class="notice small"><b>更新 Sheet 程式（三步，用部署 Apps Script 的那個 Google 帳號）</b>${steps}</div>`
+      : `<details class="small"><summary>手動更新步驟（Sheet 程式有新版時才需要）</summary><div class="notice">${steps}</div></details>`;
     return `<h3>Sheet 程式（Code.gs）</h3>
-      <p class="small">這版 POS 附的是 <b>第 ${local} 版</b>，Sheet 上目前是 <b>${remote}</b>。</p>${msg}${steps}
-      <div class="row"><button type="button" data-codecheck>檢查並更新 Sheet 程式</button></div>`;
+      <p class="small">這版 POS 附的是 <b>第 ${local} 版</b>，Sheet 上目前是 <b>${remote}</b>。</p>${msg}${body}
+      <div class="row"><button type="button" data-codecheck>檢查 Sheet 程式</button></div>`;
   }
 
   function sheetSection() {
@@ -526,7 +525,7 @@
       } finally { b.disabled = false; b.textContent = label; }
     });
     else if ('codecheck' in d) run(async () => {
-      b.disabled = true; b.textContent = '檢查中（更新的話約 1～2 分鐘）…';
+      b.disabled = true; b.textContent = '檢查中…';
       try { const r = await api('/api/sheet/code', {}); toast(r.code.message, r.code.state === 'failed'); }
       finally { await load(); }
     });
