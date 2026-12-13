@@ -42,7 +42,7 @@
         <p>開帳清點 <b class="num">${money(d.float)}</b>　<a href="/cash.html">查看開帳 →</a></p>
         <h2>支出</h2>
         <p class="small muted">只有付款方式是「現金」的支出會從應有現金扣掉。</p>
-        <div class="tablewrap"><table><thead><tr><th>類別</th><th class="r">金額</th><th>付款</th><th>備註</th><th>登記人</th></tr></thead><tbody>
+        <div class="tablewrap" tabindex="0" role="region" aria-label="支出列表"><table><thead><tr><th>類別</th><th class="r">金額</th><th>付款</th><th>備註</th><th>登記人</th></tr></thead><tbody>
           ${v.expenses.map(e => `<tr><td>${esc(e.category)}</td><td class="r num">${money(e.amount)}</td><td>${esc(e.method || '現金')}</td><td>${esc(e.note)}</td><td>${esc(e.staff_name)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">還沒有支出。</td></tr>'}
         </tbody></table></div>
         <div class="row"><select id="expCat" aria-label="支出類別" ${expDis}>${EXP.map(x => `<option>${x}</option>`).join('')}</select>
@@ -73,7 +73,7 @@
       </section>
       <section class="card span2"><h2>收款摘要</h2><div id="sum"></div></section>
       <section class="card span2"><h2>每日結帳摘要</h2><p class="small muted">Google Sheet「POS日結」照館方每日結帳表的欄位寫：代收併進商品，停車、手動、組合折抵的總額寫在備註。</p>
-        <div class="tablewrap" id="rowTable"></div>
+        <div class="tablewrap" id="rowTable" tabindex="0" role="region" aria-label="每日結帳摘要表"></div>
         <div class="row" style="margin-top:10px">
           <label class="small muted" for="note">備註 <input id="note" data-field="note" size="24" value="${esc(d.note)}" ${edit}></label>
           ${closed ? (fixOpen ? (can('REOPEN_DAY')
