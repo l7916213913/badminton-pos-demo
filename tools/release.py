@@ -8,7 +8,6 @@ import hashlib
 import subprocess
 import sys
 import tempfile
-import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,10 +51,7 @@ def main():
         app = Path(tmp) / "app"
         build_package.stage_app_code(app, version)
         zip_path = Path(tmp) / f"pos-update-{version}.zip"
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-            for f in sorted(app.rglob("*")):
-                if f.is_file():
-                    z.write(f, f.relative_to(app).as_posix())
+        build_package.zip_tree(app, zip_path)
         sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
         body = f"{notes}\n\nsha256: {sha}"
         subprocess.run(["gh", "release", "create", f"v{version}", str(zip_path), "--repo", updater.DEFAULT_REPO,

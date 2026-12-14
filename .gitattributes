@@ -1,0 +1,3 @@
+# Mac 用的腳本一定要是 LF 換行，CRLF 在 Mac 上會執行失敗
+*.sh text eol=lf
+*.command text eol=lf

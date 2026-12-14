@@ -590,3 +590,84 @@ class AppsScriptRunTest(FlowBase):
         self.assertEqual(out["sheets"]["POS問題回報"][1][3], "掃描槍有時候沒反應")
         self.assertIn("月總表", out["sheets"])
         self.assertIn("reportMonth", out["results"][-1])                     # 月份是公式，假試算表不會算，只確認有回
+
+
+class MacScriptsTest(unittest.TestCase):
+    """Mac 版：安裝包裡的 Mac 腳本要能被 bash 讀、要是 LF、zip 裡要標成可執行；線上更新在 Mac 要用 mac.sh 重啟。
+    真的安裝、啟動、停止、解除安裝只能在 Mac（或 Linux）上跑，見 docs/TESTS.md 的手動實測紀錄。"""
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def scripts(self):
+        names = [os.path.join("tools", "mac.sh"), os.path.join("installer", "install-mac.sh")]
+        names += [n for n in os.listdir(self.ROOT) if n.endswith(".command")]
+        self.assertGreaterEqual(len(names), 7)
+        return [os.path.join(self.ROOT, n) for n in names]
+
+    def bash(self):
+        import shutil
+        if os.name == "nt":   # Windows 的 bash 可能是 WSL 的，讀不到 Windows 路徑；用 Git 附的 bash
+            git = shutil.which("git")
+            cand, d = [], os.path.dirname(git) if git else ""
+            while d and os.path.dirname(d) != d:                 # git 可能在 Git\cmd、Git\ucrt64\bin…，往上找 Git\bin\bash.exe
+                cand.append(os.path.join(d, "bin", "bash.exe"))
+                d = os.path.dirname(d)
+            found = [c for c in cand if os.path.exists(c)]
+            self.assertTrue(found, "這個測試需要 Git for Windows 附的 bash")
+            return found[0]
+        found = shutil.which("bash")
+        self.assertTrue(found, "這個測試需要 bash")
+        return found
+
+    def test_scripts_parse_and_are_lf(self):
+        import subprocess
+        bash = self.bash()
+        for path in self.scripts():
+            with open(path, "rb") as f:
+                data = f.read()
+            self.assertTrue(data.startswith(b"#!/bin/bash\n"), path)
+            self.assertNotIn(b"\r\n", data, f"{path} 要是 LF 換行")
+            r = subprocess.run([bash, "-n", path], capture_output=True, text=True, encoding="utf-8", errors="replace")
+            self.assertEqual(r.returncode, 0, f"{path}: {r.stderr}")
+
+    def test_package_marks_mac_scripts_executable(self):
+        import sys
+        sys.path.insert(0, os.path.join(self.ROOT, "installer"))
+        import build_package
+        with tempfile.TemporaryDirectory() as tmp:
+            app = os.path.join(tmp, "app")
+            build_package.stage_app_code(build_package.Path(app), "1.0.20261214.0000")
+            for n in ("啟動 POS（Mac）.command", "停止 POS（Mac）.command", "解除安裝（Mac）.command", "tools/mac.sh"):
+                self.assertTrue(os.path.exists(os.path.join(app, n)), n)
+            out = os.path.join(tmp, "pkg.zip")
+            build_package.zip_tree(app, out, "pkg")
+            with zipfile.ZipFile(out) as z:
+                modes = {i.filename: (i.create_system, i.external_attr >> 16) for i in z.infolist()}
+        self.assertEqual(modes["pkg/tools/mac.sh"], (3, 0o100755))
+        self.assertEqual(modes["pkg/啟動 POS（Mac）.command"], (3, 0o100755))
+        self.assertEqual(modes["pkg/server/app.py"], (3, 0o100644))
+
+    def test_restart_command_per_platform(self):
+        args, extra = updater.restart_command("darwin", "/Users/x/Library/Application Support/CourtPOS")
+        self.assertEqual(args[:2], ["/bin/bash", "-c"])
+        self.assertTrue(args[3].replace("\\", "/").endswith("Application Support/CourtPOS/tools/mac.sh"))   # 路徑當參數，空白不會斷
+        self.assertIn('"$0" stop', args[2])
+        self.assertIn('"$0" start --no-browser', args[2])
+        self.assertEqual(extra, {"start_new_session": True})
+        args, extra = updater.restart_command("win32", "C:/POS")
+        self.assertEqual(args[0], "powershell.exe")
+        self.assertIn("start-pos.ps1", args[-1])
+        self.assertIn("creationflags", extra)
+
+    @unittest.skipIf(os.name == "nt", "Windows 沒有「可執行」權限位元")
+    def test_update_restores_executable_bit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for rel in ("啟動 POS（Mac）.command", "tools/mac.sh", "server/app.py"):
+                p = os.path.join(tmp, rel)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "w") as f:
+                    f.write("x")
+                os.chmod(p, 0o644)
+            updater._make_executable(tmp)
+            self.assertTrue(os.access(os.path.join(tmp, "tools/mac.sh"), os.X_OK))
+            self.assertTrue(os.access(os.path.join(tmp, "啟動 POS（Mac）.command"), os.X_OK))
+            self.assertFalse(os.access(os.path.join(tmp, "server/app.py"), os.X_OK))
