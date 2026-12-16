@@ -369,7 +369,7 @@
         if (h.pid !== oldPid && h.status === 'ready') { location.reload(); return; }
       } catch (e) { /* 重新啟動中 */ }
     }
-    toast(`等太久還沒重新啟動，請用系統匣「重新啟動服務」或雙擊 start-pos.cmd（Mac：雙擊桌面「羽球館 POS」）（目標版本 ${target}）`, true);
+    toast(`等太久還沒重新啟動，請用系統匣「重新啟動服務」或雙擊 start-pos.cmd（目標版本 ${target}）`, true);
   }
 
   async function updAction(path, ask) {

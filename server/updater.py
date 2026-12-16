@@ -303,16 +303,6 @@ def _copy_code(src, dst, prune):
             shutil.copytree(item, target, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
         else:
             shutil.copy2(item, target)
-    _make_executable(dst)
-
-
-def _make_executable(root):
-    """Mac：更新包是 zip，解出來的檔案沒有「可執行」；啟動用的 .command 與 tools/*.sh 要補回來，不然雙擊會失敗。"""
-    if os.name == "nt":
-        return
-    root = Path(root)
-    for f in list(root.glob("*.command")) + list((root / "tools").glob("*.sh")):
-        f.chmod(f.stat().st_mode | 0o755)
 
 
 def _guard_folder():
@@ -397,27 +387,19 @@ def rollback(conn, staff):
 
 
 # ---------- 重新啟動 ----------
-def restart_command(platform=None, root=None):
-    """重新啟動要跑的指令與 Popen 參數。Windows 用 PowerShell 腳本，Mac 用 tools/mac.sh。"""
-    platform = platform or sys.platform
-    tools = Path(root or db.ROOT) / "tools"
-    if platform == "win32":
-        script = (f"Start-Sleep -Milliseconds 500; & '{tools / 'stop-pos.ps1'}' -Quiet; Start-Sleep -Seconds 1; "
-                  f"& '{tools / 'start-pos.ps1'}' -NoBrowser -Quiet")
-        # 不能加 DETACHED_PROCESS：PowerShell 沒有主控台會直接不執行（實測）。
-        # Windows 父程序被停掉時子程序不會跟著結束，所以 CREATE_NO_WINDOW 就夠了。
-        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        return ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], {"creationflags": flags}
-    # Mac：開新的 session，這個服務被停掉時重啟的腳本才不會跟著被收掉；路徑當參數傳，不怕空白
-    script = 'sleep 0.5; /bin/bash "$0" stop --quiet; sleep 1; /bin/bash "$0" start --no-browser --quiet'
-    return ["/bin/bash", "-c", script, str(tools / "mac.sh")], {"start_new_session": True}
-
-
 def schedule_restart(delay=1.5):
-    """回應送出後，另開一個獨立的程序停掉這個服務，再用新程式啟動。"""
+    """回應送出後，另開一個獨立的 PowerShell 停掉這個服務，再用新程式啟動。"""
     def go():
         time.sleep(delay)
-        args, extra = restart_command()
-        subprocess.Popen(args, cwd=str(db.ROOT), close_fds=True,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **extra)
+        tools = db.ROOT / "tools"
+        script = (f"Start-Sleep -Milliseconds 500; & '{tools / 'stop-pos.ps1'}' -Quiet; Start-Sleep -Seconds 1; "
+                  f"& '{tools / 'start-pos.ps1'}' -NoBrowser -Quiet")
+        flags = 0
+        if sys.platform == "win32":
+            # 不能加 DETACHED_PROCESS：PowerShell 沒有主控台會直接不執行（實測）。
+            # Windows 父程序被停掉時子程序不會跟著結束，所以 CREATE_NO_WINDOW 就夠了。
+            flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+                         cwd=str(db.ROOT), creationflags=flags, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     threading.Thread(target=go, name="update-restart", daemon=True).start()

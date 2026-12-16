@@ -1,11 +1,11 @@
 # 自動測試
 
-74 個測試，分兩級：
+70 個測試，分兩級：
 
 | 級別 | 檔案 | 數量 | 範圍 | 沒過的後果 |
 | --- | --- | --- | --- | --- |
 | **核心** | `tests/test_core.py` | 36 | 算錢、結帳收款、開帳日結、資料庫升級 | **一律不准發版** |
-| 其他 | `tests/test_pos.py` | 38 | Google Sheet 回寫、管理功能、線上更新、資料遷移、Mac 腳本 | 預設不發版；確定不影響算錢時可加 `--allow-other-fail` |
+| 其他 | `tests/test_pos.py` | 34 | Google Sheet 回寫、管理功能、線上更新、資料遷移 | 預設不發版；確定不影響算錢時可加 `--allow-other-fail` |
 
 共用的測試資料（建好的資料庫、三位測試人員、假日期）在 `tests/fixtures.py`。測試只用 Python 標準函式庫，不連網路、不碰正式資料庫：每個測試開一個暫存 SQLite，Google Sheet 和 GitHub 都用假的回應代替；Code.gs 用 `tests/gas_harness.js` 在 node 裡配假的試算表執行。
 
@@ -96,10 +96,6 @@ py -3 -m unittest discover -s tests        # 全部（約 8 秒）
 | | network_failure_is_reported_not_raised | 連不到只回報，不讓 POS 掛掉 |
 | | no_sheet_configured | 沒設定 Sheet 時不動作 |
 | Sheet 程式實際執行 | pos_payloads_write_into_sheet | 用 node 真的跑 Code.gs（假的試算表）：交易、作廢、日結、支出、問題回報寫得進去，重送不重複，月報表建得起來；抓「少了變數定義」這種只有執行才會壞的錯（需要 node） |
-| Mac 腳本 | scripts_parse_and_are_lf | Mac 的安裝、啟動、停止腳本 bash 讀得懂、是 LF 換行（CRLF 在 Mac 會跑不動） |
-| | package_marks_mac_scripts_executable | 安裝包 zip 裡 Mac 腳本標成可執行（755、Unix），Mac 解壓縮後雙擊才跑得動 |
-| | restart_command_per_platform | 線上更新後重啟：Windows 用 PowerShell，Mac 用 tools/mac.sh（獨立 session、路徑有空白也行） |
-| | update_restores_executable_bit | 線上更新覆蓋後補回可執行（只在 Mac／Linux 跑，Windows 跳過） |
 | 商品與人員 | delete_only_unused_products_and_staff | 沒用過的才能刪 |
 | | deleted_seed_products_do_not_come_back | 刪掉的預設品項不會跑回來 |
 | | import_products_all_or_nothing | 匯入有錯整批不匯 |
