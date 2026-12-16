@@ -13,12 +13,26 @@ def parking_amount(hours):
 
 
 def pass_through(line):
-    """穿線這類「館方只收一部分、其餘給師傅」的品項：回傳要轉給師傅的金額。house_cut 是館方每件留下的錢。"""
+    """穿線這類「館方只收一部分、其餘給教練」的品項：回傳應付教練的金額（線材＋工資）。house_cut 是館方每件留下的錢。"""
     cut = line.get("house_cut")
     if cut is None:
         return 0
     total = line["total"] if line.get("total") is not None else line["unit"] * line["qty"]
     return max(0, total - cut * line["qty"])
+
+
+def stringing_split(lines):
+    """穿線的錢怎麼分：收款總額＝應付教練＋館方服務費。只算有設館方每件留多少的品項（穿線、換孔丁、急件）。"""
+    out = {"total": 0, "coach": 0, "house": 0}
+    for l in lines:
+        if l.get("house_cut") is None or l["kind"] == "planuse":
+            continue
+        total = l["total"] if l.get("total") is not None else l["unit"] * l["qty"]
+        coach = pass_through(l)
+        out["total"] += total
+        out["coach"] += coach
+        out["house"] += total - coach
+    return out
 
 
 def promo_price(p, unit):
@@ -194,8 +208,8 @@ def coin_amount(coin):
 def day_summary(done_txs, day, expenses_total, cash_expenses=None):
     """日結全部從已完成交易推回去，欄位照館方「每日結帳月報表」。
     投幣機、娃娃機的錢不進抽屜，算使用營收，但不算實際收款與應有現金。
-    停車費、穿線師傅的錢是代收：進抽屜、算實際收款，不算館方營收。"""
-    s = dict(court_general=0, plan_use=0, drink=0, goods=0, plan=0, agency=0, event=0, stringer=0, parking=0, manual=0,
+    停車費、穿線應付教練的錢是代收：進抽屜、算實際收款，不算館方營收。"""
+    s = dict(court_general=0, plan_use=0, drink=0, goods=0, plan=0, agency=0, event=0, stringer=0, stringing=0, stringing_house=0, parking=0, manual=0,
              cash_tx=0, noncash_tx=0, override_discount=0, bundle=0)
     keys = {"court": "court_general", "drink": "drink", "goods": "goods", "plan": "plan", "agency": "agency", "event": "event"}
     for t in done_txs:
@@ -208,6 +222,9 @@ def day_summary(done_txs, day, expenses_total, cash_expenses=None):
             s[keys[l["category"]]] += l["total"] - passed
             if l.get("override_price") is not None:
                 s["override_discount"] += (l["unit"] - l["override_price"]) * l["qty"]
+        split = stringing_split(t["lines"])
+        s["stringing"] += split["total"]                      # 穿線收款總額；館方留的那份已經在 agency 裡，只列出來不重複加
+        s["stringing_house"] += split["house"]
         s["parking"] += t["parking_amount"]
         s["bundle"] += t.get("bundle_amount") or 0          # 組合折扣：各分類是折扣前金額，這裡整筆扣
         s["manual"] += t["manual_amount"]
@@ -228,6 +245,6 @@ def day_summary(done_txs, day, expenses_total, cash_expenses=None):
     s["expected"] = day["float"] + s["cash_in"] - s["cash_expenses"] - s["bank"]
     s["counted"] = sum(d * int(day["denoms"].get(str(d), 0) or 0) for d in DENOMS)
     s["diff"] = s["counted"] - s["expected"]
-    # 對帳：使用營收扣掉方案使用、投幣機、娃娃機，加上預收、代收、師傅代收、停車代收，應等於實際收款
+    # 對帳：使用營收扣掉方案使用、投幣機、娃娃機，加上預收、代收、應付教練、停車代收，應等於實際收款
     s["reconcile"] = (s["usage"] - s["plan_use"] - s["machine"] + s["plan"] + s["agency"] + s["stringer"] + s["parking"])
     return s

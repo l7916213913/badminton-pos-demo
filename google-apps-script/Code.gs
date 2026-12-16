@@ -9,8 +9,9 @@
  * 更新：POS 設定頁會比對版本；Sheet 上比較舊時，照設定頁三步（複製 Code.gs → 貼上存檔 → 部署新版本）。
  * 改了這支程式就把 CODE_VERSION 加 1，POS 才知道 Sheet 上的是舊版。
  */
-var CODE_VERSION = 5;
-var TX_HEADERS = ['單號', '營業日', '狀態', '完成時間', '付款方式', '應收', '品項小計', '議價折抵', '折扣原因', '停車代收', '會員', '收銀員', '作廢時間', '作廢人', '更新時間', '組合折扣', '套用組合', '作廢原因'];
+var CODE_VERSION = 7;
+var TX_HEADERS = ['單號', '營業日', '狀態', '完成時間', '付款方式', '應收', '品項小計', '議價折抵', '折扣原因', '停車代收', '會員', '收銀員', '作廢時間', '作廢人', '更新時間', '組合折扣', '套用組合', '作廢原因',
+  '穿線收款', '應付教練', '館方服務費'];   // 穿線收款＝應付教練（線材＋工資）＋館方服務費；沒有穿線的單留空白
 
 // POS停車：停車費是幫停車場代收（每小時 30、最多 90），月底整筆繳給停車場。欄位之後照館方停車表再對。
 var PARKING_HEADERS = ['單號', '營業日', '完成時間', '停車時數', '停車費', '狀態', '收銀員', '更新時間'];
@@ -21,9 +22,10 @@ var DAY_BASE_HEADERS = ['營業日', '場租一般', '方案使用', '投幣機'
 var COURTS = ['1', '2', '3', '4', '5', '6', 'A', 'B'];
 var DENOMS = [1000, 500, 100, 50, 10, 5, 1];
 var DAY_HEADERS = DAY_BASE_HEADERS.concat(['已結帳', '開店零用金', '今日現金收款', '今日非現金收款', '現金支出', '應有現金', '實點現金',
-  '議價組合折抵', '活動其他備註', '停車代收', '穿線師傅代收'])
+  '議價組合折抵', '活動其他備註', '停車代收', '應付教練'])
   .concat(COURTS.reduce(function (a, c) { return a.concat([c + '號電燈', c + '號冷氣']); }, []))
-  .concat(DENOMS.map(function (d) { return d + '元張數'; }));
+  .concat(DENOMS.map(function (d) { return d + '元張數'; }))
+  .concat(['穿線收款', '館方服務費']);   // 館方服務費已含在「商品」裡，這裡只是列出來
 var ITEM_HEADERS = ['營業日', '分類', '品名', '單價', '數量', '小計'];
 var EXPENSE_HEADERS = ['營業日', '類別', '金額', '付款方式', '備註', '登記人'];
 var PARTNER_HEADERS = ['營業日', '合作單位', '時數', '金額'];   // 合作單位包場（營收已含在場租一般）
@@ -79,6 +81,8 @@ function sheet_(ss, name, headers) {
   } else {
     var current = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].join('|');
     if (current !== headers.join('|') && sh.getLastColumn() <= headers.length) {
+      var missing = headers.length - sh.getMaxColumns();   // 舊分頁的欄數可能剛好用滿，新欄位要先補出來才寫得進去
+      if (missing > 0) sh.insertColumnsAfter(sh.getMaxColumns(), missing);
       // 新版欄位只會「改名」或「加在最後面」，位置不變：直接換成新版表頭，舊資料不動
       sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
     }
@@ -95,10 +99,12 @@ function rowsWithKey_(sh, key) {
 function upsertTransaction_(ss, t) {
   var txSheet = sheet_(ss, 'POS交易', TX_HEADERS);
   var lineSheet = sheet_(ss, 'POS明細', LINE_HEADERS);
+  var st = t.stringing && t.stringing.total ? t.stringing : null;
   var row = [t.id, t.business_date, STATUS[t.status] || t.status, t.done_at || '', t.method || '', t.total, t.gross,
     t.manual_amount, t.manual_reason ? t.manual_reason + (t.manual_note ? '：' + t.manual_note : '') : '', t.parking_amount,
     t.member_tier ? t.member_tier + ' ' + (t.member_last4 || '') : '', t.staff_name, t.voided_at || '', t.voided_by || '',
-    Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'), t.bundle_amount || 0, bundleNames_(t.bundle_json), t.void_reason || ''];
+    Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'), t.bundle_amount || 0, bundleNames_(t.bundle_json), t.void_reason || '',
+    st ? st.total : '', st ? st.coach : '', st ? st.house : ''];
   var existing = rowsWithKey_(txSheet, t.id);
   if (existing.length) txSheet.getRange(existing[existing.length - 1], 1, 1, row.length).setValues([row]);
   else txSheet.appendRow(row);
@@ -139,10 +145,10 @@ function upsertDay_(ss, d) {
   var sh = sheet_(ss, 'POS日結', DAY_HEADERS);
   var s = d.summary;
   // 館方表把球拍代收算在商品裡，所以商品、使用營收都含代收（穿線館方的 50 也在這）；
-  // 議價、組合折抵已從使用營收扣掉；停車費、穿線師傅的錢是代收，算在實際收款、不算營收，金額寫在備註
+  // 議價、組合折抵已從使用營收扣掉；停車費、穿線應付教練的錢是代收，算在實際收款、不算營收，金額寫在備註
   var off = (s.manual || 0) + (s.bundle || 0);
   var note = [d.note || '', s.event ? '暢打 ' + s.event : '', off ? '含折抵 −' + off + '（議價、組合）' : '',
-    s.parking ? '停車代收 ' + s.parking : '', s.stringer ? '穿線師傅代收 ' + s.stringer : '', d.closed ? '' : '尚未結帳'].filter(String).join('；');
+    s.parking ? '停車代收 ' + s.parking : '', s.stringer ? '應付教練 ' + s.stringer : '', d.closed ? '' : '尚未結帳'].filter(String).join('；');
   var other = s.other_total != null ? s.other_total : s.other;
   var row = [d.business_date, s.court_general, s.plan_use, s.coin, s.drink, s.goods + s.agency, other, s.claw,
     s.usage + s.agency, s.plan, s.expenses, s.actual, s.bank, s.diff, note];
@@ -153,6 +159,7 @@ function upsertDay_(ss, d) {
     s.parking || 0, s.stringer || 0]);
   COURTS.forEach(function (c) { var v = coin[c] || {}; row.push(v.light || 0, v.ac || 0); });
   DENOMS.forEach(function (x) { row.push(denoms[String(x)] || 0); });
+  row.push(s.stringing || 0, s.stringing_house || 0);
   textKeyColumn_(sh);
   var existing = rowsWithKey_(sh, d.business_date);
   if (existing.length) sh.getRange(existing[existing.length - 1], 1, 1, row.length).setValues([row]);
@@ -238,34 +245,7 @@ function buildReport_(ss, data) {
   buildSummary_(sheets[0], month);
   for (var d = 1; d <= 31; d++) buildDay_(sheets[d], d, cfg);
   ss.setActiveSheet(sheets[0]);
-  if (!data.editable) return { ok: true, month: month };
-  var ed = editableCopy_(ss, month);
-  return { ok: true, month: month, editableUrl: ed.getUrl(), editableName: ed.getName() };
-}
-
-// 可編輯版：另開一個新檔，把月總表和這個月每天的分頁「只貼上值」（像選擇性貼上→僅值），
-// 沒有公式、可以手改。時數方案和會員還沒接進來之前，館方在這份補數字。
-// 每按一次就產生一個新檔（檔名有產生時間），舊檔不會被蓋掉，手改的內容不會不見。
-function editableCopy_(ss, month) {
-  SpreadsheetApp.flush();
-  var y = +month.slice(0, 4), m = +month.slice(5, 7), days = new Date(y, m, 0).getDate();
-  var stamp = Utilities.formatDate(new Date(), 'Asia/Taipei', 'MM/dd HH:mm');
-  var dest = SpreadsheetApp.create(ss.getName() + '｜' + month + ' 月報表 可編輯版（' + stamp + ' 產生）');
-  var blank = dest.getSheets()[0];
-  var names = ['月總表'];
-  for (var n = 1; n <= days; n++) names.push(n + '日');
-  names.forEach(function (name) {
-    var src = ss.getSheetByName(name);
-    var rg = src.getDataRange(), values = rg.getValues();
-    var c = src.copyTo(dest).setName(name);
-    c.getRange(1, 1, values.length, values[0].length).setValues(values);   // 公式換成當下的值
-    c.getDataRange().clearDataValidations();
-  });
-  dest.deleteSheet(blank);
-  var sum = dest.getSheetByName('月總表');
-  sum.getRange('C2').setValue('可編輯版：' + stamp + ' 從 POS 月報表產生的數字，可以直接手改；改了不會影響 POS 和原本的月報表。');
-  try { ss.getEditors().forEach(function (u) { dest.addEditor(u.getEmail()); }); } catch (e) { }   // 原本能編輯月報表的人也能改這份
-  return dest;
+  return { ok: true, month: month };
 }
 
 function isReport_(sh) {
@@ -457,6 +437,13 @@ function buildSummary_(sh, month) {
   g[37][0] = '核心數字'; g[37][1] = '金額';
   [['本月使用營收', '=I35'], ['方案銷售（預收）', '=J35'], ['本月支出', '=K35'], ['本月實際收款', '=L35'], ['本月存銀行', '=M35'], ['現金短溢合計', '=N35']]
     .forEach(function (x, i) { g[38 + i][0] = x[0]; g[38 + i][1] = x[1]; });
+  // 穿線：月底照「應付教練」付給教練；館方服務費已含在商品服務與使用營收裡，這裡只是列出來
+  g[45][0] = '穿線'; g[45][1] = '金額';
+  ['穿線收款', '應付教練', '館方服務費'].forEach(function (h, i) {
+    var c = col_(DAY_HEADERS.indexOf(h) + 1);
+    g[46 + i][0] = '本月' + h;
+    g[46 + i][1] = "=SUMIFS('POS日結'!" + c + ':' + c + ",'POS日結'!A:A,$P$3&\"*\")";
+  });
   // 合作單位包場：這個月有來包場的單位各一列（時數、金額），資料來自 POS包場 分頁
   var last = 38 + PARTNER_ROWS;
   g[37][3] = '合作單位包場'; g[37][4] = '時數'; g[37][5] = '金額';
@@ -474,6 +461,7 @@ function buildSummary_(sh, month) {
   sh.getRange('D38:F38').setBackground('#e8f0fe');
   sh.getRange('E39:F' + last).setNumberFormat('#,##0');
   sh.getRange('B4:N35').setNumberFormat('#,##0'); sh.getRange('B39:B44').setNumberFormat('#,##0');
+  sh.getRange('A46:B46').setFontWeight('bold'); sh.getRange('B47:B49').setNumberFormat('#,##0');
   sh.setColumnWidth(1, 130);
   sh.hideColumns(16, 2);
   sh.setFrozenRows(3);

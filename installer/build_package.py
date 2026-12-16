@@ -1,7 +1,7 @@
 """產生安裝包：dist/CourtPOS-Setup-<時間>/ 與同名 .zip。只用標準函式庫，不需下載任何工具。
 
 做法：把這台電腦的 Python（只取標準函式庫，不含 site-packages）一起打包，目標電腦不用裝 Python。
-初始資料庫：從 data/pos.sqlite 複製，清掉所有營業資料與這台電腦專屬的設定（Sheet 網址金鑰、模擬時間、備份資料夾），
+初始資料庫：有 data/seed.sqlite（正式商品清單）就用它，沒有才用 data/pos.sqlite；複製後清掉所有營業資料與這台電腦專屬的設定（Sheet 網址金鑰、模擬時間、備份資料夾），
 保留商品、人員（含 PIN）、權限與其他設定。原資料庫不會被改動。
 
 執行：py -3 installer/build_package.py
@@ -26,7 +26,8 @@ BUSINESS_TABLES = ["transaction_lines", "transactions", "business_days", "expens
                    "cash_counts", "shifts", "invoice_events", "invoices", "feedback",
                    "promotion_products", "promotions", "bundle_slot_products", "bundle_slots", "bundles"]
 MACHINE_SETTINGS = ["sheet_endpoint", "sheet_token", "sheet_url", "clock_override", "backup_dir",
-                    "update_token", "update_last_check", "update_last"]
+                    "update_token", "update_last_check", "update_last",
+                    "sheet_code", "sheet_editable", "backup_last"]
 
 INSTALL_CMD = '@echo off\r\nchcp 65001 >nul\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1"\r\nif errorlevel 1 pause\r\n'
 UNINSTALL_CMD = '@echo off\r\nchcp 65001 >nul\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\\uninstall.ps1"\r\n'
@@ -58,7 +59,8 @@ def copy_python(dest):
 
 def seed_db(dest):
     dest.parent.mkdir(parents=True, exist_ok=True)
-    src = sqlite3.connect(ROOT / "data" / "pos.sqlite")
+    seed = ROOT / "data" / "seed.sqlite"
+    src = sqlite3.connect(seed if seed.exists() else ROOT / "data" / "pos.sqlite")
     out = sqlite3.connect(dest)
     src.backup(out)
     src.close()

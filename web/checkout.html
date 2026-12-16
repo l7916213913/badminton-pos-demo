@@ -15,7 +15,7 @@
 (async function () {
   const { api, money, esc, run, toast, CATS } = POS;
   const ui = { method: null, received: null, confirmed: false, priceLine: null, scanMsg: null, newCode: null, showCodes: false,
-               search: null, searchCat: '', last: null, inv: { carrier: '', buyer_ban: '', buyer_title: '', donate_code: '' } };
+               search: null, searchCat: '', searchSort: 'hot', last: null, inv: { carrier: '', buyer_ban: '', buyer_title: '', donate_code: '' } };
   let cat, cart;
   const me = await POS.header();
   const can = POS.can;
@@ -54,10 +54,12 @@
   }
 
   // 搜尋結果只更新結果區，不重畫整頁：中文輸入法選字中不會被打斷
+  const SORTS = { hot: '常用', asc: '價格低→高', desc: '價格高→低' };
+  const bySort = (a, b) => (ui.searchSort === 'asc' ? a.price - b.price : ui.searchSort === 'desc' ? b.price - a.price : b.sold - a.sold);   // 一樣的話維持原本順序
   function searchResults(locked) {
     const q = (ui.search || '').trim().toLowerCase();
     const list = cat.products.filter(p => p.active && (!ui.searchCat || p.category === ui.searchCat) &&
-      (!q || p.name.toLowerCase().includes(q) || p.barcode.includes(q) || (CATS[p.category] || '').includes(q))).slice(0, ui.searchCat ? 60 : 24);
+      (!q || p.name.toLowerCase().includes(q) || p.barcode.includes(q) || (CATS[p.category] || '').includes(q))).sort(bySort);
     return list.map(p => `<button type="button" data-pid="${p.id}" ${locked ? 'disabled' : ''}><span>${esc(p.name)}</span><span class="num">${money(p.price)}</span></button>`).join('') || '<p class="muted">找不到符合的商品。</p>';
   }
 
@@ -66,6 +68,7 @@
     const cats = [['', '全部'], ...Object.entries(CATS)];
     return `<div class="notice" style="margin-top:10px"><label class="field">手動找商品（品名、部分條碼或分類）<input id="searchBox" value="${esc(ui.search)}" autocomplete="off" placeholder="例：豆漿、2000001、穿線"></label>
       <div class="seg" role="group" aria-label="分類" style="margin-top:8px">${cats.map(([k, v]) => `<button type="button" data-scat="${k}" aria-pressed="${ui.searchCat === k}">${esc(v)}</button>`).join('')}</div>
+      <div class="seg" role="group" aria-label="排序" style="margin-top:6px">${Object.entries(SORTS).map(([k, v]) => `<button type="button" data-ssort="${k}" aria-pressed="${ui.searchSort === k}">${v}</button>`).join('')}</div>
       <div class="search-results" id="searchResults">${searchResults(locked)}</div></div>`;
   }
 
@@ -148,7 +151,7 @@
       else {
         h += `<div class="pay" role="group" aria-label="付款方式">${['現金', '轉帳', 'TWQR', 'LINE Pay'].map(m => `<button type="button" data-method="${m}" aria-pressed="${ui.method === m}">${m}</button>`).join('')}</div>`;
         if (ui.method === '現金') {
-          const quick = [tot.total, ...[100, 500, 1000, 2000].filter(v => v > tot.total)].slice(0, 4);
+          const quick = [tot.total, ...[50, 100, 500, 1000, 2000].filter(v => v > tot.total)].slice(0, tot.total < 50 ? 5 : 4);
           const ok = ui.received != null && ui.received >= tot.total;
           h += `<div class="row">${quick.map((v, i) => `<button type="button" class="small" data-recv="${v}" aria-pressed="${ui.received === v}">${i === 0 ? '剛好 ' : ''}${money(v)}</button>`).join('')}</div>
             <label class="field">收到現金<input id="recvOther" inputmode="numeric" value="${ui.received ?? ''}" placeholder="輸入收到的金額"></label>
@@ -224,6 +227,7 @@
     else if ('parkadd' in d) act('parking', { hours: cart.tx.parking_hours + 1 }, () => { ui.scanMsg = { ok: true, text: '已加入停車費 1 小時（代收）' }; POS.sound('ok'); });
     else if ('codes' in d) { ui.showCodes = !ui.showCodes; render(); }
     else if ('scat' in d) { ui.searchCat = d.scat; document.querySelectorAll('[data-scat]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); refreshSearch(); }
+    else if (d.ssort) { ui.searchSort = d.ssort; document.querySelectorAll('[data-ssort]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); refreshSearch(); document.getElementById('searchResults').scrollTop = 0; }
     else if ('search' in d) { ui.search = ui.search === null ? '' : null; render(); if (ui.search !== null) document.getElementById('searchBox').focus(); }
     else if (d.qty) act('qty', { line_id: +d.line, delta: +d.qty });
     else if (d.park) act('parking', { hours: Math.max(0, cart.tx.parking_hours + +d.park) });

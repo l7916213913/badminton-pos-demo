@@ -136,7 +136,8 @@ def route(method, path, staff, body, query, token):
         return result
     if key == ("POST", "/api/products/update"):
         s.update_product(c, staff, _int(body.get("id")), _int(body.get("price")) if "price" in body else None,
-                         body.get("active") if "active" in body else None, body.get("note") if "note" in body else None); return s.catalog(c)
+                         body.get("active") if "active" in body else None, body.get("note") if "note" in body else None,
+                         body.get("name") if "name" in body else None); return s.catalog(c)
     if key == ("POST", "/api/partners"):
         s.create_partner(c, staff, body.get("partner"), _int(body.get("price")), body.get("note")); return s.catalog(c)
     if key == ("POST", "/api/products/delete"):
@@ -219,8 +220,8 @@ def route(method, path, staff, body, query, token):
         return updater.rollback(c, staff)
     if key == ("POST", "/api/sheet/report"):
         s.require(c, staff, "MANAGE_SETTINGS")
-        r = sheet_sync.build_report(c, str(body.get("month") or ""), editable=bool(body.get("editable")))
-        s.log(c, staff, "系統設定", f"建立 Google Sheet 月報表 {r['month']}" + ("（含可編輯版）" if r.get("editable") else ""))
+        r = sheet_sync.build_report(c, str(body.get("month") or ""))
+        s.log(c, staff, "系統設定", f"建立 Google Sheet 月報表 {r['month']}")
         return r
     if key == ("POST", "/api/sheet/code"):          # 設定頁「檢查並更新 Sheet 程式」：已在 LOCK 裡，不能再拿一次
         s.require(c, staff, "MANAGE_SETTINGS")

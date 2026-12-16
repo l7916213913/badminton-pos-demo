@@ -279,7 +279,7 @@ class DayReportPayloadTest(FlowBase):
         cola, tea, racket, ace = (self.code(n) for n in ("可樂", "冰鎮紅茶", "球拍代收", "勝利比賽級 ACE"))
         self.sell(self.pt, cola, cola, tea, racket)
         self.sell(self.pt, ace, method="轉帳")
-        self.sell(self.pt, self.code("穿線 BG65"), self.code("換孔丁（全換）"))   # 師傅代收：館方 50 記成球拍代收，換孔丁不列
+        self.sell(self.pt, self.code("穿線 BG65"), self.code("換孔丁（全換）"))   # 穿線：館方 50 記成球拍代收，換孔丁不列
         service.add_expense(self.c, self.pt, "耗材", 120, "衛生紙")
         service.add_expense(self.c, self.pt, "進貨", 900, "飲料", "轉帳")
         with self.assertRaises(PosError):
@@ -319,27 +319,6 @@ class DayReportPayloadTest(FlowBase):
             sheet_sync.call_sheet = real
         self.assertEqual((r["days"], calls[0]["action"], calls[0]["data"]), (1, "buildReport", {"month": "2026-11"}))
         self.assertEqual(self.c.execute("select status from outbox where kind = 'day'").fetchone()[0], "PENDING")
-        # 可編輯版：先把日結送出去（快照才是最新的），再請 Apps Script 另開新檔；網址記在設定
-        def fake(ep, body, timeout=15):
-            calls.append(body)
-            return {"ok": True, "editableUrl": "https://docs.google.com/spreadsheets/d/new", "editableName": "可編輯版"} \
-                if body["action"] == "buildReport" else {"ok": True}
-        calls.clear()
-        sheet_sync.call_sheet = fake
-        try:
-            r = sheet_sync.build_report(self.c, "2026-11", editable=True)
-        finally:
-            sheet_sync.call_sheet = real
-        self.assertEqual([b["action"] for b in calls], ["upsertDay", "buildReport"])
-        self.assertEqual(calls[-1]["data"], {"month": "2026-11", "editable": True})
-        self.assertEqual(r["editable"]["url"], "https://docs.google.com/spreadsheets/d/new")
-        self.assertEqual(service.sync_status(self.c)["editable"]["url"], "https://docs.google.com/spreadsheets/d/new")
-        sheet_sync.call_sheet = lambda ep, body, timeout=15: {"ok": True, "month": "2026-11"}   # 舊版 Code.gs 不會回網址
-        try:
-            with self.assertRaises(PosError):
-                sheet_sync.build_report(self.c, "2026-11", editable=True)
-        finally:
-            sheet_sync.call_sheet = real
         if os.environ.get("GAS_PAYLOAD"):   # 給 Apps Script 模擬測試用
             with open(os.environ["GAS_PAYLOAD"], "w", encoding="utf-8") as f:
                 json.dump(p, f, ensure_ascii=False)
@@ -546,17 +525,64 @@ class SheetCodeUpdateTest(FlowBase):
         self.assertIsNone(sheet_sync.check_code(self.c, threading.Lock()))
 
 
+class ProductRenameAndPopularTest(FlowBase):
+    def prod(self, name):
+        return next(p for p in service.catalog(self.c)["products"] if p["name"] == name)
+
+    def test_rename_product(self):
+        self.open()
+        cola = self.prod("可樂")
+        sold = self.sell(self.pt, cola["barcode"])
+        with self.assertRaises(PosError):
+            service.update_product(self.c, self.pt, cola["id"], name="可口可樂")       # 工讀生沒有商品主檔權限
+        service.update_product(self.c, self.boss, cola["id"], price=25, name=" 可口可樂 ")
+        p = self.prod("可口可樂")
+        self.assertEqual((p["id"], p["barcode"], p["price"]), (cola["id"], cola["barcode"], 25))
+        logs = [r[0] for r in self.c.execute("select text from op_log order by id desc limit 2")]
+        self.assertEqual(logs, ["「可口可樂」售價 20 → 25", "商品改名「可樂」→「可口可樂」"])
+        self.assertEqual(service.transaction_payload(self.c, sold["id"])["lines"][0]["name"], "可樂")   # 舊單保留當時的名稱
+        n = self.c.execute("select count(*) from op_log").fetchone()[0]
+        service.update_product(self.c, self.boss, cola["id"], price=25, name="可口可樂")     # 沒改就不記錄
+        self.assertEqual(self.c.execute("select count(*) from op_log").fetchone()[0], n)
+        for bad in ("", "   ", "長" * 61, "雪碧"):                                       # 空白、太長、跟販售中的重複
+            with self.assertRaises(PosError):
+                service.update_product(self.c, self.boss, cola["id"], name=bad)
+        court = next(p for p in service.catalog(self.c)["products"] if p["category"] == "court")
+        with self.assertRaises(PosError):
+            service.update_product(self.c, self.boss, court["id"], name="隨便")
+
+    def test_sold_counts_recent_orders(self):
+        self.open()
+        cola, tea = self.prod("可樂"), self.prod("冰鎮紅茶")
+        self.sell(self.pt, *[cola["barcode"]] * 5)                                       # 一張單買 5 罐只算一次
+        self.sell(self.pt, tea["barcode"])
+        gone = self.sell(self.pt, tea["barcode"])
+        self.sell(self.pt, tea["barcode"])
+        service.void(self.c, self.boss, gone["id"], "刷錯")                              # 作廢的不算
+        self.assertEqual((self.prod("可樂")["sold"], self.prod("冰鎮紅茶")["sold"], self.prod("雪碧")["sold"]), (1, 2, 0))
+        self.clock("2027-01-10T15:00")                                                   # 超過 30 天就不算常用
+        self.assertEqual(self.prod("冰鎮紅茶")["sold"], 0)
+
+
 class AppsScriptRunTest(FlowBase):
     """真的執行 Code.gs（node + 假的試算表）：POS 送出去的交易、日結、問題回報都要寫得進去，月報表要建得起來。
     只做語法檢查抓不到「少了變數定義」這種執行時才壞的錯（1.0.20261212.1411 就是少了 TX_HEADERS）。"""
 
-    def run_gas(self, calls):
+    def run_gas(self, calls, old_sheets=None):
         import shutil
         import subprocess
         node = shutil.which("node")
         self.assertTrue(node, "這個測試需要 node（https://nodejs.org）")
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        r = subprocess.run([node, os.path.join(root, "tests", "gas_harness.js"), os.path.join(root, "google-apps-script", "Code.gs")],
+        args = [node, os.path.join(root, "tests", "gas_harness.js"), os.path.join(root, "google-apps-script", "Code.gs")]
+        if old_sheets:
+            import tempfile
+            fd, path = tempfile.mkstemp(suffix=".json")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(old_sheets, f, ensure_ascii=False)
+            self.addCleanup(os.remove, path)
+            args.append(path)
+        r = subprocess.run(args,
                            input=json.dumps(calls, ensure_ascii=False), capture_output=True, text=True, encoding="utf-8", timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
@@ -590,3 +616,54 @@ class AppsScriptRunTest(FlowBase):
         self.assertEqual(out["sheets"]["POS問題回報"][1][3], "掃描槍有時候沒反應")
         self.assertIn("月總表", out["sheets"])
         self.assertIn("reportMonth", out["results"][-1])                     # 月份是公式，假試算表不會算，只確認有回
+
+    def stringing_calls(self):
+        """穿線兩把（BG65 320＋N65 380）、一張普通單、一張作廢的穿線單。"""
+        self.open()
+        code = lambda n: self.c.execute("select barcode from products where name = ?", (n,)).fetchone()[0]
+        two = self.sell(self.pt, code("穿線 BG65"), code("穿線 N65"))
+        plain = self.sell(self.pt, code("可樂"))
+        gone = self.sell(self.pt, code("穿線 BG80"))
+        service.void(self.c, self.boss, gone["id"], "刷錯")
+        service.close_day(self.c, self.pt)
+        actions = {"transaction": "upsertTransaction", "day": "upsertDay"}
+        calls = [{"action": actions[r["kind"]], "data": json.loads(r["payload"])}
+                 for r in self.c.execute("select kind, payload from outbox order by id").fetchall()]
+        return calls, two["id"], plain["id"]
+
+    def test_stringing_columns(self):
+        calls, two, plain = self.stringing_calls()
+        out = self.run_gas(calls + [{"action": "buildReport", "data": {"month": "2026-11"}}])
+        self.assertTrue(all(r["ok"] for r in out["results"]), out["results"])
+        names = ["穿線收款", "應付教練", "館方服務費"]
+        tx = out["sheets"]["POS交易"]
+        pick = lambda rows, key: [next(r for r in rows if r[0] == key)[rows[0].index(n)] for n in names]
+        self.assertEqual(pick(tx, two), [700, 600, 100])                      # 館方每把 50，其餘給教練
+        self.assertEqual(pick(tx, plain), ["", "", ""])                       # 沒有穿線的單留空白
+        day = out["sheets"]["POS日結"]
+        self.assertEqual(pick(day, "2026-11-24"), [700, 600, 100])            # 作廢的不算
+        self.assertEqual(len(day[0]), len(day[1]))                            # 表頭和資料對齊
+        self.assertEqual(day[1][day[0].index("商品")], 100)                   # 館方服務費已在商品裡，沒有重複加
+        total = out["sheets"]["月總表"]
+        self.assertEqual([r[0] for r in total[46:49]], ["本月" + n for n in names])
+        for r, n in zip(total[46:49], names):                                 # 公式要指到對的那一欄
+            i, col = day[0].index(n) + 1, ""
+            while i:
+                i, m = divmod(i - 1, 26)
+                col = chr(65 + m) + col
+            self.assertIn(f"'POS日結'!{col}:{col}", r[1])
+
+    def test_old_sheet_gets_new_columns(self):
+        """第 5 版留下的分頁：欄數剛好用滿，要能自己補欄、改表頭，舊資料不動。"""
+        calls, two, _ = self.stringing_calls()
+        fresh = self.run_gas(calls)["sheets"]
+        old_day = ["穿線師傅代收" if h == "應付教練" else h for h in fresh["POS日結"][0][:-2]]
+        old_tx = fresh["POS交易"][0][:-3]
+        old = [{"name": "POS日結", "rows": [old_day, ["2026-11-01"] + [7] * (len(old_day) - 1)]},
+               {"name": "POS交易", "rows": [old_tx, ["20261101-0001"] + ["舊"] * (len(old_tx) - 1)]}]
+        out = self.run_gas(calls, old)
+        self.assertTrue(all(r["ok"] for r in out["results"]), out["results"])
+        for name in ("POS日結", "POS交易"):
+            self.assertEqual(out["sheets"][name][0], fresh[name][0])
+            self.assertEqual(out["sheets"][name][1], next(o for o in old if o["name"] == name)["rows"][1])
+            self.assertEqual(len(out["sheets"][name]), len(fresh[name]) + 1)

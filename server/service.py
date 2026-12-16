@@ -547,8 +547,10 @@ def catalog(conn):
     when = now(conn)
     products = [dict(r) for r in conn.execute("select * from products order by category, id")]
     used = _used_product_ids(conn)
+    sold = _sold_counts(conn, when)
     for p in products:
         p["used"] = p["id"] in used
+        p["sold"] = sold.get(p["id"], 0)
     names = {p["id"]: p["name"] for p in products}
     today = when.strftime("%Y-%m-%d")
     promo_view = []
@@ -565,6 +567,17 @@ def catalog(conn):
     return {"products": products, "promotions": promo_view, "bundles": bundle_view, "parking_rate": pricing.PARKING_RATE,
             "parking_max": pricing.PARKING_MAX, "courts": pricing.COURTS,
             "parking_code": get_setting(conn, "parking_code"), "categories": CAT_NAMES, "court_now": court_period(when)}
+
+
+POPULAR_DAYS = 30   # 結帳頁「常用」排序：看最近幾天
+
+
+def _sold_counts(conn, when):
+    """每個商品最近 30 天出現在幾張已完成的單裡（看張數不看件數，一次買一箱不會把它推到最前面）。"""
+    since = (when - timedelta(days=POPULAR_DAYS)).strftime("%Y-%m-%d")
+    return {r[0]: r[1] for r in conn.execute("""select l.product_id, count(distinct l.tx_id) from transaction_lines l
+        join transactions t on t.id = l.tx_id where t.status = 'DONE' and t.business_date >= ? and l.product_id is not null
+        group by l.product_id""", (since,))}
 
 
 CATEGORY_NAMES = {"飲料食品": "drink", "飲料": "drink", "食品": "drink", "商品": "goods", "服務": "goods", "場租": "court",
@@ -653,7 +666,7 @@ def create_partner(conn, staff, partner, price, note=""):
         log(conn, staff, "費率與折扣變更", f"新增合作單位包場「{partner}」每小時 {price}" + (f"（{note}）" if note else ""))
 
 
-def update_product(conn, staff, product_id, price=None, active=None, note=None):
+def update_product(conn, staff, product_id, price=None, active=None, note=None, name=None):
     require(conn, staff, "MANAGE_PRODUCTS")
     with tx(conn):
         p = conn.execute("select * from products where id = ?", (product_id,)).fetchone()
@@ -662,11 +675,23 @@ def update_product(conn, staff, product_id, price=None, active=None, note=None):
         if note is not None and p["partner"]:
             conn.execute("update products set note = ?, updated_at = ? where id = ?", (str(note).strip()[:200], stamp(conn), product_id))
             log(conn, staff, "費率與折扣變更", f"「{p['name']}」備註改為：{str(note).strip()[:200] or '（空白）'}")
+        title = p["name"]
+        if name is not None and str(name).strip() != p["name"]:
+            title = str(name).strip()
+            if p["category"] in ("court", "event"):
+                raise PosError("場租、包場、暢打的名稱是系統用來判斷時段和統計的，不能改")
+            if not title or len(title) > 60:
+                raise PosError("商品名稱要填，最多 60 字")
+            if conn.execute("select 1 from products where name = ? and active = 1 and id <> ?", (title, product_id)).fetchone():
+                raise PosError(f"已經有販售中的商品叫「{title}」，請換一個名稱", 409)
+            conn.execute("update products set name = ?, updated_at = ? where id = ?", (title, stamp(conn), product_id))
+            log(conn, staff, "費率與折扣變更", f"商品改名「{p['name']}」→「{title}」")
         if price is not None:
             if not _is_int(price) or price < 0:
                 raise PosError("售價要是 0 以上的整數")
-            conn.execute("update products set price = ?, updated_at = ? where id = ?", (price, stamp(conn), product_id))
-            log(conn, staff, "費率與折扣變更", f"「{p['name']}」售價 {p['price']} → {price}")
+            if price != p["price"]:
+                conn.execute("update products set price = ?, updated_at = ? where id = ?", (price, stamp(conn), product_id))
+                log(conn, staff, "費率與折扣變更", f"「{title}」售價 {p['price']} → {price}")
         if active is not None:
             conn.execute("update products set active = ?, updated_at = ? where id = ?", (1 if active else 0, stamp(conn), product_id))
             log(conn, staff, "費率與折扣變更", f"「{p['name']}」{'恢復販售' if active else '停售'}")
@@ -991,7 +1016,7 @@ def set_line_price(conn, staff, line_id, price, reason):
             conn.execute("update transaction_lines set override_price = null, override_reason = null, override_by = null where id = ?", (line_id,))
             return
         if line["house_cut"] is not None:
-            raise PosError(f"「{line['name']}」有師傅代收的部分，不能改價")
+            raise PosError(f"「{line['name']}」有應付教練的部分，不能改價")
         if not _is_int(price) or price < 0 or price > line["unit"]:
             raise PosError(f"成交價要是 0 到原價 {line['unit']} 之間的整數")
         if not (reason or "").strip():
@@ -1159,6 +1184,7 @@ def cancel_draft(conn, staff):
 def transaction_payload(conn, tx_id):
     t = dict(conn.execute("select * from transactions where id = ?", (tx_id,)).fetchone())
     t["lines"] = _lines(conn, tx_id)
+    t["stringing"] = pricing.stringing_split(t["lines"])
     return t
 
 
@@ -1418,7 +1444,7 @@ REPORT_CATS = {"drink": "飲料食品", "goods": "商品服務", "agency": "商�
 
 def day_items(conn, date):
     """當天已完成交易的飲料、商品逐項彙總（同品名同單價合併），給 Sheet 報表的每日頁列品項。
-    金額扣掉穿線師傅代收，跟日結的飲料食品、商品服務小計一致。"""
+    金額扣掉穿線應付教練的部分，跟日結的飲料食品、商品服務小計一致。"""
     items = {}
     for r in conn.execute("select id from transactions where business_date = ? and status = 'DONE' order by id", (date,)):
         for l in _lines(conn, r["id"]):
@@ -1429,7 +1455,7 @@ def day_items(conn, date):
             amount = total - pricing.pass_through(l)
             name, unit = l["name"], (l["final"] if l["final"] is not None else l["unit"])
             if l.get("house_cut") is not None:
-                # 穿線這類師傅代收：館方表只記館方留下的錢，寫成「球拍代收」；全給師傅的（換孔丁）不列
+                # 穿線：館方表只記館方留下的錢，寫成「球拍代收」；全給教練的（換孔丁）不列
                 if amount <= 0:
                     continue
                 name, unit = "球拍代收", l["house_cut"]
@@ -1469,8 +1495,7 @@ def sync_status(conn):
             "last_error": last_err["last_error"] if last_err else None,
             "configured": bool(get_setting(conn, "sheet_endpoint") and get_setting(conn, "sheet_token") and get_setting(conn, "sheet_url")),
             "sheet_url": get_setting(conn, "sheet_url"), "endpoint_set": bool(get_setting(conn, "sheet_endpoint")),
-            "code": json.loads(get_setting(conn, "sheet_code") or "null"), "code_local": _code_local_version(),
-            "editable": json.loads(get_setting(conn, "sheet_editable") or "null")}
+            "code": json.loads(get_setting(conn, "sheet_code") or "null"), "code_local": _code_local_version()}
 
 
 def _code_local_version():

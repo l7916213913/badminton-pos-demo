@@ -1,11 +1,11 @@
 # 自動測試
 
-70 個測試，分兩級：
+74 個測試，分兩級：
 
 | 級別 | 檔案 | 數量 | 範圍 | 沒過的後果 |
 | --- | --- | --- | --- | --- |
 | **核心** | `tests/test_core.py` | 36 | 算錢、結帳收款、開帳日結、資料庫升級 | **一律不准發版** |
-| 其他 | `tests/test_pos.py` | 34 | Google Sheet 回寫、管理功能、線上更新、資料遷移 | 預設不發版；確定不影響算錢時可加 `--allow-other-fail` |
+| 其他 | `tests/test_pos.py` | 38 | Google Sheet 回寫、管理功能、線上更新、資料遷移 | 預設不發版；確定不影響算錢時可加 `--allow-other-fail` |
 
 共用的測試資料（建好的資料庫、三位測試人員、假日期）在 `tests/fixtures.py`。測試只用 Python 標準函式庫，不連網路、不碰正式資料庫：每個測試開一個暫存 SQLite，Google Sheet 和 GitHub 都用假的回應代替；Code.gs 用 `tests/gas_harness.js` 在 node 裡配假的試算表執行。
 
@@ -32,7 +32,7 @@ py -3 -m unittest discover -s tests        # 全部（約 8 秒）
 | plan_and_agency_never_get_promo | 方案、代收不會被打折 |
 | promo_end_date_inclusive | 特價結束當天仍有效 |
 | promo_in_time_window | 限時特價只在指定星期與時段生效 |
-| stringing_pass_through | 穿線：館方 50，其餘歸師傅 |
+| stringing_pass_through | 穿線：館方 50，其餘歸教練 |
 
 **組合優惠**
 
@@ -87,7 +87,7 @@ py -3 -m unittest discover -s tests        # 全部（約 8 秒）
 | --- | --- | --- |
 | Google Sheet 回寫 | every_finished_tx_queued_for_sheet | 每筆完成的交易都排進待送佇列 |
 | | sheet_flush_sends_retries_and_skips_unsupported | 送出、失敗重試、舊版 Sheet 程式先跳過 |
-| | day_payload_has_items_and_expenses | 日結資料、建月報表、可編輯版 |
+| | day_payload_has_items_and_expenses | 日結資料、建月報表 |
 | | partner_hours_in_day_payload | 合作單位包場時數送到 Sheet |
 | Sheet 程式版本 | outdated_sheet_shows_manual_steps | 舊版只提示三步手動更新，不自己推程式 |
 | | report_rebuilt_once_after_manual_update | 手動更新上來後照原月份重建一次月報表 |
@@ -95,6 +95,10 @@ py -3 -m unittest discover -s tests        # 全部（約 8 秒）
 | | very_old_sheet_without_info | 沒有版本號的舊版也提示更新 |
 | | network_failure_is_reported_not_raised | 連不到只回報，不讓 POS 掛掉 |
 | | no_sheet_configured | 沒設定 Sheet 時不動作 |
+| 商品改名與常用 | rename_product | 改名、改價有記錄，舊單保留當時名稱；空白、太長、重複、場租不能改；沒權限不能改 |
+| 商品改名與常用 | sold_counts_recent_orders | 「常用」看最近 30 天的單數，作廢不算、買多件只算一次 |
+| Sheet 程式實際執行 | stringing_columns | 穿線收款、應付教練、館方服務費寫進 POS交易、POS日結，月總表公式指到對的欄；作廢不算、館方服務費不重複算進商品 |
+| Sheet 程式實際執行 | old_sheet_gets_new_columns | 舊版留下、欄數剛好用滿的分頁會自己補欄位，舊資料不動 |
 | Sheet 程式實際執行 | pos_payloads_write_into_sheet | 用 node 真的跑 Code.gs（假的試算表）：交易、作廢、日結、支出、問題回報寫得進去，重送不重複，月報表建得起來；抓「少了變數定義」這種只有執行才會壞的錯（需要 node） |
 | 商品與人員 | delete_only_unused_products_and_staff | 沒用過的才能刪 |
 | | deleted_seed_products_do_not_come_back | 刪掉的預設品項不會跑回來 |

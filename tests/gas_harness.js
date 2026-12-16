@@ -38,10 +38,11 @@ class Sheet {
   insertColumnsAfter(_, n) { this.maxCols += n; return this; }
   get(r, c) { const v = (this.rows[r - 1] || [])[c - 1]; return v == null ? '' : v; }
   set(r, c, v) { while (this.rows.length < r) this.rows.push([]); const row = this.rows[r - 1]; while (row.length < c) row.push(''); row[c - 1] = v; }
-  appendRow(v) { const r = this.getLastRow() + 1; v.forEach((x, i) => this.set(r, i + 1, x)); return this; }
+  appendRow(v) { this.maxCols = Math.max(this.maxCols, v.length); const r = this.getLastRow() + 1; v.forEach((x, i) => this.set(r, i + 1, x)); return this; }
   deleteRow(r) { this.rows.splice(r - 1, 1); return this; }
   getRange(a, b, c, d) {
     const [r, col, nr, nc] = typeof a === 'string' ? parseA1(a, this) : [a, b, c || 1, d || 1];
+    if (col + nc - 1 > this.getMaxColumns()) throw new Error('範圍超出工作表的欄數（' + this.name + '）');   // Google 也會這樣報錯
     return new Range(this, r, col, nr, nc);
   }
   getDataRange() { return this.getRange(1, 1, Math.max(this.getLastRow(), 1), Math.max(this.getLastColumn(), 1)); }
@@ -98,6 +99,9 @@ class Spreadsheet {
 Object.setPrototypeOf(Spreadsheet.prototype, noop);
 
 const ss = new Spreadsheet('測試表');
+if (process.argv[3]) JSON.parse(fs.readFileSync(process.argv[3], 'utf8')).forEach(x => {   // 先放好的舊分頁 [{name, rows}]，欄數剛好用滿
+  const s = ss.insertSheet(x.name); s.rows = x.rows; s.maxCols = x.rows[0].length;
+});
 const pad = n => String(n).padStart(2, '0');
 const sandbox = {
   console,

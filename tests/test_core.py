@@ -321,13 +321,14 @@ class CheckoutFlowTest(FlowBase):
         self.sell(self.pt, bg65, play, rush)
         self.sell(self.pt, top, method="轉帳")
         s = service.day_view(self.c)["summary"]
-        self.assertEqual((s["agency"], s["stringer"]), (50, 370))               # 館方 50，師傅 270＋急件 100
+        self.assertEqual((s["agency"], s["stringer"]), (50, 370))               # 館方 50，教練 270＋急件 100
+        self.assertEqual((s["stringing"], s["stringing_house"]), (420, 50))     # 穿線收款＝應付教練＋館方服務費
         self.assertEqual((s["event"], s["other_total"]), (150, 150))            # 暢打記活動／其他收入
         self.assertEqual(s["reconcile"], s["actual"])
         service.add_product(self.c, self.pt, barcode=bg65)
         line_id = service.cart_view(self.c, self.pt)["lines"][0]["id"]
         with self.assertRaises(PosError):
-            service.set_line_price(self.c, self.pt, line_id, 300, "熟客")        # 有師傅代收的不能改價
+            service.set_line_price(self.c, self.pt, line_id, 300, "熟客")        # 有應付教練的不能改價
 
 
     def test_court_barcode_qty_and_parking_code(self):
