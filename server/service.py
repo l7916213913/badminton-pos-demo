@@ -1080,7 +1080,7 @@ def lock(conn, staff):
     with tx(conn):
         t = _draft(conn, staff)
         lines, apps = _priced_full(conn, t)
-        if not lines:
+        if not lines and not t["parking_hours"]:
             raise PosError("購物車是空的")
         tot = pricing.totals(lines, t["manual_amount"], t["parking_hours"], pricing.bundle_total(apps))
         if tot["over_limit"]:

@@ -670,6 +670,18 @@ class AppsScriptRunTest(FlowBase):
         self.assertTrue(all(r["ok"] for r in out["results"]), out["results"])
         self.assertEqual(out["sheets"]["停車費 2026-11"], kept)
 
+    def test_parking_only_checkout(self):
+        # 只收停車費（沒有買東西）也可以結帳；空的購物車還是不能確認
+        self.open()
+        with self.assertRaises(service.PosError):
+            service.lock(self.c, self.pt)
+        service.set_parking(self.c, self.pt, 2)
+        service.lock(self.c, self.pt)
+        r = service.complete(self.c, self.pt, "現金", 100, True)
+        self.assertEqual(r["change"], 40)
+        t = self.c.execute("select status, total, parking_amount from transactions where id = ?", (r["id"],)).fetchone()
+        self.assertEqual(tuple(t), ("DONE", 60, 60))
+
     def test_live_day_before_close(self):
         # 營業中每結一筆就把當天累計送一份「暫時日結」，報表白天就會更新；日結時同一天覆寫成定案版，Sheet 只有一列
         self.open()

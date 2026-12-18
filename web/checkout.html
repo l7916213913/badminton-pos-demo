@@ -145,8 +145,8 @@
       <div class="tot big"><span>應收</span><span class="num">${money(tot.total)}</span></div><div class="stack" style="margin-top:12px">`;
     if (can('MANUAL_DISCOUNT')) h += `<button type="button" data-manual ${!cart.lines.length ? 'disabled' : ''}>${t.manual_amount ? '修改議價' : '議價（輸入應付金額）'}</button>`;
     if (draft) {
-      h += `<button type="button" class="primary" data-lock style="min-height:64px;font-size:22px" ${!cart.lines.length ? 'disabled' : ''}>確認</button>`;
-      if (cart.lines.length) h += `<button type="button" class="small danger" data-cancel>整筆取消（單號保留）</button>`;
+      h += `<button type="button" class="primary" data-lock style="min-height:64px;font-size:22px" ${!cart.lines.length && !t.parking_hours ? 'disabled' : ''}>確認</button>`;
+      if (cart.lines.length || t.parking_hours) h += `<button type="button" class="small danger" data-cancel>整筆取消（單號保留）</button>`;
     } else {
       h += `<button type="button" class="small" data-unlock>取消鎖定（回去改品項）</button>`;
       if (tot.total === 0) h += invoiceBox() + `<button type="button" class="primary" data-complete>完成（不收款）</button>`;
