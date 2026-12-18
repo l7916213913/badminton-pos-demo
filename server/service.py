@@ -1168,6 +1168,7 @@ def complete(conn, staff, method, received, confirmed, invoice_info=None):
             log(conn, {"name": t["manual_by"] or staff["name"]}, "手動折抵",
                 f"{t['id']} 折抵 {t['manual_amount']} 元" + (f"（{t['manual_reason']}）" if t["manual_reason"] else ""))
         enqueue_transaction(conn, t["id"])
+        enqueue_live_day(conn, t["business_date"])
         return {"id": t["id"], "change": (received - tot["total"]) if method == "現金" else 0}
 
 
@@ -1220,6 +1221,7 @@ def void(conn, staff, tx_id, reason=None):
                      (stamp(conn), staff["name"], reason, tx_id))
         log(conn, staff, "作廢退款", f"{tx_id} 作廢，沖銷 {t['total']} 元（{t['method']}）｜原因：{reason}")
         enqueue_transaction(conn, tx_id)
+        enqueue_live_day(conn, t["business_date"])
 
 
 def invoice_preview(conn, staff, date=None, tx_id=None):
@@ -1316,6 +1318,7 @@ def update_day(conn, staff, body):
                         raise PosError("張數要是 0 以上的整數")
                     day["denoms"][d] = q
             conn.execute("update business_days set denoms_json = ? where business_date = ?", (json.dumps(day["denoms"]), date))
+        enqueue_live_day(conn, date)
 
 
 # 照館方「每日結帳」支出欄的下拉選單
@@ -1334,6 +1337,7 @@ def add_expense(conn, staff, category, amount, note, method="現金"):
         st = _assert_day_editable(conn)
         conn.execute("""insert into expenses (business_date, category, amount, note, staff_name, created_at, shift_no, method)
             values (?,?,?,?,?,?,?,?)""", (st["business_date"], category, amount, (note or "").strip(), staff["name"], stamp(conn), 1, method))
+        enqueue_live_day(conn, st["business_date"])
 
 
 def close_day(conn, staff):
@@ -1485,6 +1489,14 @@ def enqueue_day(conn, date):
         "expenses": [{"category": e["category"], "amount": e["amount"], "note": e["note"] or "", "staff_name": e["staff_name"],
                       "method": e.get("method") or "現金"} for e in v["expenses"]],
         "items": day_items(conn, date), "partners": day_partners(conn, date)})
+
+
+def enqueue_live_day(conn, date):
+    """營業中也把當天到目前為止的日結送到 Sheet（「已日結」寫否、備註標尚未結帳），
+    報表頁白天就會跟著更新；按日結時再送一次定案版蓋過去。同一天在佇列裡只留最新一份。"""
+    row = _day_row(conn, date)
+    if row and not row["closed_at"]:
+        enqueue_day(conn, date)
 
 
 def sync_status(conn):

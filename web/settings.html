@@ -37,7 +37,7 @@
     ['perms', '角色權限', 'MANAGE_USERS'], ['biz', '營業設定', 'MANAGE_SETTINGS'], ['sound', '提示音', 'MANAGE_SETTINGS'],
     ['backup', '備份', 'MANAGE_SETTINGS'], ['sheet', 'Google Sheet', 'MANAGE_SETTINGS'],
     ['update', '系統更新', 'MANAGE_SETTINGS', true],
-  ].filter(s => can(s[2]) && (!s[3] || ['老闆', '開發者'].includes(me.staff.role)));
+  ].filter(s => can(s[2]) && (!s[3] || ['老闆', '店長', '開發者'].includes(me.staff.role)));
   // 分頁：一次只顯示一頁，不用整頁往下捲
   const TABS = [
     ['products', '商品', ['products']], ['venue', '場地', ['venue']], ['promos', '期間折扣', ['promos']], ['bundles', '組合優惠', ['bundles']],
@@ -345,7 +345,7 @@
         ${u.available && !u.dev_folder ? `<button type="button" class="primary" data-updapply>更新到 ${esc(u.latest)}</button>` : ''}
         ${u.rollback && !u.dev_folder ? `<button type="button" data-updrollback>還原上一版（${esc(u.rollback)}）</button>` : ''}
       </div>
-      <p class="small muted">開著 POS 時每 6 小時自動檢查一次，有新版會在頁首提醒老闆和開發者；要按「更新」才會換。更新前會自動備份資料庫和目前的程式，只換程式，營業資料不會動；更新約 10 秒，期間不能結帳。</p>
+      <p class="small muted">開著 POS 時每 6 小時自動檢查一次，有新版會在頁首提醒老闆、店長和開發者；要按「更新」才會換。更新前會自動備份資料庫和目前的程式，只換程式，營業資料不會動；更新約 10 秒，期間不能結帳。</p>
       <details${u.token_set ? '' : ' open'}><summary class="small"><b>更新來源設定</b>${u.token_set ? '（金鑰已設定）' : '（還沒設定金鑰）'}</summary>
         <div class="form" style="margin-top:8px">
           <label>GitHub repo<input id="updRepo" value="${esc(u.repo || '')}" placeholder="帳號/名稱"></label>

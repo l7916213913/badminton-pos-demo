@@ -123,8 +123,9 @@ class FlowTest(FlowBase):
                 calls.append(body)
                 return {"ok": True}
             sheet_sync.call_sheet = old_script
-            self.assertEqual(sheet_sync.flush(self.c, lock), 1)            # 舊版 Apps Script 不擋交易
-            self.assertEqual((calls[0]["action"], calls[0]["data"]["id"]), ("upsertTransaction", "20261124-0001"))
+            self.assertEqual(sheet_sync.flush(self.c, lock), 2)            # 交易＋當天暫時日結；舊版 Apps Script 不擋交易
+            self.assertEqual([b["action"] for b in calls], ["upsertTransaction", "upsertDay"])
+            self.assertEqual(calls[0]["data"]["id"], "20261124-0001")
             self.assertEqual(self.c.execute("select status from outbox where kind = 'feedback'").fetchone()[0], "UNSUPPORTED")
         finally:
             sheet_sync.call_sheet = real
@@ -381,6 +382,9 @@ class UpdaterTest(FlowBase):
         self.assertEqual((s["latest"], s["available"], s["error"], s["notes"]), ("1.0.20261208.1000", True, None, "修正停車"))
         self.assertEqual(updater.brief(self.c, self.boss)["latest"], "1.0.20261208.1000")
         self.assertIsNone(updater.brief(self.c, self.clerk))
+        mgr = {"id": 3, "name": "阿華", "role": "店長"}                       # 店長也能看到新版並管理更新
+        self.assertEqual(updater.brief(self.c, mgr)["latest"], "1.0.20261208.1000")
+        self.assertTrue(updater.view(self.c, mgr)["available"])
         for who in (self.clerk, self.pt):
             with self.assertRaises(PosError):
                 updater.apply(self.c, who)
@@ -616,6 +620,29 @@ class AppsScriptRunTest(FlowBase):
         self.assertEqual(out["sheets"]["POS問題回報"][1][3], "掃描槍有時候沒反應")
         self.assertIn("月總表", out["sheets"])
         self.assertIn("reportMonth", out["results"][-1])                     # 月份是公式，假試算表不會算，只確認有回
+
+    def test_live_day_before_close(self):
+        # 營業中每結一筆就把當天累計送一份「暫時日結」，報表白天就會更新；日結時同一天覆寫成定案版，Sheet 只有一列
+        self.open()
+        code = self.c.execute("select barcode from products where name = '可樂'").fetchone()[0]
+        self.sell(self.pt, code)
+        day = lambda: [json.loads(r[0]) for r in self.c.execute("select payload from outbox where kind = 'day'")]
+        self.assertEqual([(p["closed"], p["summary"]["drink"]) for p in day()], [(False, 20)])
+        live = {"action": "upsertDay", "data": day()[0]}
+        service.add_expense(self.c, self.pt, "耗材", 50, "膠帶")
+        self.assertEqual(day()[0]["summary"]["expenses"], 50)
+        self.sell(self.pt, code)
+        service.close_day(self.c, self.pt)
+        self.assertEqual([(p["closed"], p["summary"]["drink"]) for p in day()], [(True, 40)])
+        out = self.run_gas([live, {"action": "upsertDay", "data": day()[0]}])
+        self.assertTrue(all(r["ok"] for r in out["results"]), out["results"])
+        rows = out["sheets"]["POS日結"]
+        self.assertEqual(len(rows), 2)                                        # 表頭＋同一天一列
+        self.assertEqual(rows[1][rows[0].index("已結帳")], "是")
+        # 日結後不會再被白天的暫時版蓋回去
+        before = day()[0]
+        service.enqueue_live_day(self.c, before["business_date"])
+        self.assertEqual(day()[0], before)
 
     def stringing_calls(self):
         """穿線兩把（BG65 320＋N65 380）、一張普通單、一張作廢的穿線單。"""

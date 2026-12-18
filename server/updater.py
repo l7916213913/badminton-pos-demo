@@ -31,7 +31,7 @@ MANAGED_DIRS = ("server", "web", "tools", "google-apps-script")
 KEEP_NAMES = {"__pycache__"}
 MAX_SIZE = 80 * 1024 * 1024
 CHECK_EVERY = 6 * 3600
-ADMIN_ROLES = service.ADMIN_ROLES
+UPDATE_ROLES = service.ADMIN_ROLES + ("店長",)   # 能檢查、套用、還原系統更新的角色
 
 _wake = threading.Event()
 
@@ -173,8 +173,8 @@ def status(conn):
 
 
 def brief(conn, staff):
-    """頁首用：只告訴老闆／開發者有沒有新版。"""
-    if not staff or staff["role"] not in ADMIN_ROLES:
+    """頁首用：只告訴老闆／店長／開發者有沒有新版。"""
+    if not staff or staff["role"] not in UPDATE_ROLES:
         return None
     s = status(conn)
     return {"available": True, "latest": s["latest"]} if s["available"] else None
@@ -182,8 +182,8 @@ def brief(conn, staff):
 
 def _require_admin(conn, staff):
     service.require(conn, staff, "MANAGE_SETTINGS")
-    if staff["role"] not in ADMIN_ROLES:
-        raise PosError("只有老闆或開發者可以管理系統更新", 403, code="NO_PERMISSION")
+    if staff["role"] not in UPDATE_ROLES:
+        raise PosError("只有老闆、店長或開發者可以管理系統更新", 403, code="NO_PERMISSION")
 
 
 def view(conn, staff):
