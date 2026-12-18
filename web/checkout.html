@@ -44,7 +44,7 @@
   function quickBar(locked) {
     const isNow = p => p.category === 'court' && cat.court_now && p.name.includes(cat.court_now);   // 現在這個時段的費率：標亮提示，不強制
     const items = courts().map(p => `<button type="button" data-pid="${p.id}" ${locked ? 'disabled' : ''} class="${isNow(p) ? 'now' : ''}"><span class="q-name">${esc(p.name.replace('場租 ', ''))}${isNow(p) ? '<b class="q-now">現在</b>' : ''}</span><span class="q-price">${money(p.price)}</span></button>`).join('');
-    const park = `<button type="button" class="parking" data-parkadd><span class="q-name">停車費 1 小時（代收）</span><span class="q-price">+${money(cart.parking_rate)}</span></button>`;
+    const park = [1, 2].map(h => `<button type="button" class="parking" data-parkadd="${h}"><span class="q-name">停車費 ${h} 小時（代收）</span><span class="q-price">+${money(cart.parking_rate * h)}</span></button>`).join('');
     const codes = ui.showCodes ? `<div class="codes">${courts().map(p => `<div class="codecard">${POS.ean13svg(p.barcode)}<b>${esc(p.name)}</b><span class="small num">${money(p.price)}</span></div>`).join('')}
         <div class="codecard">${POS.ean13svg(cart.parking_code)}<b>停車費（每小時，代收）</b><span class="small num">+${money(cart.parking_rate)}</span></div></div>
         <p class="small muted" style="margin-top:6px">可以用掃描槍直接刷螢幕上的條碼，也可以到 <a href="/barcodes.html" target="_blank">條碼卡</a> 印出來放櫃台。</p>` : '';
@@ -224,7 +224,7 @@
     const b = e.target.closest('button'); if (!b || b.disabled) return;
     const d = b.dataset;
     if (d.pid) act('add', { product_id: +d.pid }, r => { ui.scanMsg = { ok: true, text: `已加入 ${r.result.added}` }; ui.newCode = null; POS.sound('ok'); });
-    else if ('parkadd' in d) act('parking', { hours: cart.tx.parking_hours + 1 }, () => { ui.scanMsg = { ok: true, text: '已加入停車費 1 小時（代收）' }; POS.sound('ok'); });
+    else if ('parkadd' in d) { const h = +d.parkadd || 1; act('parking', { hours: cart.tx.parking_hours + h }, () => { ui.scanMsg = { ok: true, text: `已加入停車費 ${h} 小時（代收）` }; POS.sound('ok'); }); }
     else if ('codes' in d) { ui.showCodes = !ui.showCodes; render(); }
     else if ('scat' in d) { ui.searchCat = d.scat; document.querySelectorAll('[data-scat]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); refreshSearch(); }
     else if (d.ssort) { ui.searchSort = d.ssort; document.querySelectorAll('[data-ssort]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); refreshSearch(); document.getElementById('searchResults').scrollTop = 0; }
