@@ -48,9 +48,11 @@
     const codes = ui.showCodes ? `<div class="codes">${courts().map(p => `<div class="codecard">${POS.ean13svg(p.barcode)}<b>${esc(p.name)}</b><span class="small num">${money(p.price)}</span></div>`).join('')}
         <div class="codecard">${POS.ean13svg(cart.parking_code)}<b>停車費（每小時，代收）</b><span class="small num">+${money(cart.parking_rate)}</span></div></div>
         <p class="small muted" style="margin-top:6px">可以用掃描槍直接刷螢幕上的條碼，也可以到 <a href="/barcodes.html" target="_blank">條碼卡</a> 印出來放櫃台。</p>` : '';
-    return `<div class="spread" style="margin-top:14px"><h3 style="margin:0">快捷：場租（每小時）、暢打（每人）與停車費</h3>
+    return `<div class="spread" style="margin-top:14px"><h3 style="margin:0">快捷：場租（每小時）、暢打（每人）</h3>
         <button type="button" class="small" data-codes>${ui.showCodes ? '收起條碼' : '顯示條碼（刷螢幕）'}</button></div>
-      <div class="quick">${items}${park}</div>${codes}`;
+      <div class="quick">${items}</div>
+      <h3 style="margin:14px 0 0">停車費（幫停車場代收 · ${parkHint()}）</h3>
+      <div class="quick">${park}</div>${codes}`;
   }
 
   // 搜尋結果只更新結果區，不重畫整頁：中文輸入法選字中不會被打斷
