@@ -648,6 +648,28 @@ class AppsScriptRunTest(FlowBase):
         with self.assertRaises(PosError):
             service.delete_expense(self.c, self.boss, mine)                            # 日結後要先解鎖
 
+    def test_parking_month_report(self):
+        # 停車費月報表：第一次用到那個月就建「停車費 2026-11」，每天一列、公式從 POS停車 算；已經有的分頁不覆寫（館方補記、備註保留）
+        self.open()
+        service.add_product(self.c, self.pt, barcode="20000010")                # 可樂 20＋停車 2 小時 60
+        service.set_parking(self.c, self.pt, 2)
+        service.lock(self.c, self.pt)
+        service.complete(self.c, self.pt, "現金", 80, True)
+        calls = [{"action": {"transaction": "upsertTransaction", "day": "upsertDay"}[r["kind"]], "data": json.loads(r["payload"])}
+                 for r in self.c.execute("select kind, payload from outbox order by id").fetchall()]
+        out = self.run_gas(calls)
+        self.assertTrue(all(r["ok"] for r in out["results"]), out["results"])
+        sh = out["sheets"]["停車費 2026-11"]
+        self.assertEqual(sh[2][:8], ["日期", "數量（POS）", "小計（POS）", "補記數量", "補記金額", "數量", "小計", "備註"])
+        self.assertEqual((sh[3][0], sh[32][0], len(sh)), ("2026-11-01", "2026-11-30", 33))    # 11 月 30 天：第 4～33 列
+        self.assertIn("'POS停車'", sh[3][1]); self.assertIn("完成", sh[3][1])
+        self.assertEqual((sh[0][3], sh[0][5]), ("=SUM(F4:F33)", "=SUM(G4:G33)"))
+        self.assertEqual(out["sheets"]["POS停車"][1][4], 60)
+        kept = [["停車費 2026-11"], [""], ["日期", "數量", "館方自己加的欄"], ["2026-11-01", 3, "活動免收"]]
+        out = self.run_gas(calls, old_sheets=[{"name": "停車費 2026-11", "rows": kept}])
+        self.assertTrue(all(r["ok"] for r in out["results"]), out["results"])
+        self.assertEqual(out["sheets"]["停車費 2026-11"], kept)
+
     def test_live_day_before_close(self):
         # 營業中每結一筆就把當天累計送一份「暫時日結」，報表白天就會更新；日結時同一天覆寫成定案版，Sheet 只有一列
         self.open()
