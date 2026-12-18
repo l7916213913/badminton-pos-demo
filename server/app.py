@@ -103,9 +103,14 @@ def route(method, path, staff, body, query, token):
     if key == ("GET", "/api/day"):
         return s.day_view(c)
     if key == ("POST", "/api/day/update"):
-        s.update_day(c, staff, body); return s.day_view(c)
+        s.update_day(c, staff, body); sheet_sync.kick(); return s.day_view(c)
     if key == ("POST", "/api/day/expense"):
-        s.add_expense(c, staff, body.get("category"), _int(body.get("amount")), body.get("note"), body.get("method")); return s.day_view(c)
+        s.add_expense(c, staff, body.get("category"), _int(body.get("amount")), body.get("note"), body.get("method")); sheet_sync.kick(); return s.day_view(c)
+    if key == ("POST", "/api/day/expense/update"):
+        s.update_expense(c, staff, _int(body.get("id")), body.get("category"), _int(body.get("amount")), body.get("note"), body.get("method"))
+        sheet_sync.kick(); return s.day_view(c)
+    if key == ("POST", "/api/day/expense/delete"):
+        s.delete_expense(c, staff, _int(body.get("id"))); sheet_sync.kick(); return s.day_view(c)
     if key == ("POST", "/api/day/close"):
         s.close_day(c, staff); sheet_sync.kick()
         view = s.day_view(c)

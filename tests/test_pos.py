@@ -621,6 +621,33 @@ class AppsScriptRunTest(FlowBase):
         self.assertIn("月總表", out["sheets"])
         self.assertIn("reportMonth", out["results"][-1])                     # 月份是公式，假試算表不會算，只確認有回
 
+    def test_expense_edit_and_delete(self):
+        # 支出打錯可以改或刪：自己記的可以改，別人記的要有日結權限；日結後要先解鎖；每次都記操作紀錄、Sheet 跟著更新
+        self.open()
+        service.add_expense(self.c, self.pt, "耗材", 120, "衛生紙")
+        service.add_expense(self.c, self.boss, "進貨", 500, "飲料", "轉帳")
+        mine, boss = [r[0] for r in self.c.execute("select id from expenses order by id")]
+        service.update_expense(self.c, self.pt, mine, "耗材", 102, "衛生紙兩串", "現金")
+        with db.tx(self.c):                                                           # 工讀生預設有日結權限，先拿掉
+            self.c.execute("insert into role_permissions (role, permission, allowed) values ('工讀生', 'CLOSE_DAY', 0)"
+                           " on conflict(role, permission) do update set allowed = 0")
+        with self.assertRaises(PosError):
+            service.delete_expense(self.c, self.pt, boss)                              # 別人記的、沒有日結權限
+        with self.assertRaises(PosError):
+            service.update_expense(self.c, self.pt, mine, "耗材", 0, "", "現金")       # 金額要大於 0
+        service.delete_expense(self.c, self.boss, boss)
+        rows = [tuple(r) for r in self.c.execute("select category, amount, note, method from expenses")]
+        self.assertEqual(rows, [("耗材", 102, "衛生紙兩串", "現金")])
+        logs = [r[0] for r in self.c.execute("select text from op_log where text like '%支出%' order by id")]
+        self.assertEqual(len(logs), 2)
+        self.assertIn("120 元", logs[0]); self.assertIn("102 元", logs[0]); self.assertIn("刪除支出", logs[1])
+        p = json.loads(self.c.execute("select payload from outbox where kind = 'day'").fetchone()[0])
+        self.assertEqual([(e["amount"], e["note"]) for e in p["expenses"]], [(102, "衛生紙兩串")])
+        self.assertEqual(p["summary"]["expenses"], 102)
+        service.close_day(self.c, self.boss)
+        with self.assertRaises(PosError):
+            service.delete_expense(self.c, self.boss, mine)                            # 日結後要先解鎖
+
     def test_live_day_before_close(self):
         # 營業中每結一筆就把當天累計送一份「暫時日結」，報表白天就會更新；日結時同一天覆寫成定案版，Sheet 只有一列
         self.open()

@@ -18,7 +18,7 @@
   const COIN = 50;   // 投幣機一次 50 元
   const EXP = ['進貨', '活動', '娃娃機補貨', '耗材', '維修', '設備', '行政/其他'];   // 照館方每日結帳表
   const EXP_METHODS = ['現金', '轉帳', 'LINE Pay', '其他'];
-  let v, fixOpen = false, me = await POS.header();
+  let v, fixOpen = false, expEdit = null, me = await POS.header();   // expEdit：正在修改的支出 id
   const can = POS.can;
   const main = document.getElementById('main');
 
@@ -31,6 +31,9 @@
     }
     const edit = !closed && can('CLOSE_DAY') ? '' : 'disabled';
     const expDis = !closed && can('CHECKOUT') ? '' : 'disabled';
+    const canFix = e => !closed && can('CHECKOUT') && (e.staff_name === me.staff.name || can('CLOSE_DAY'));   // 自己記的，或有日結權限
+    const ed = v.expenses.find(e => e.id === expEdit) || null;
+    const sel = (list, cur) => list.map(x => `<option ${x === cur ? 'selected' : ''}>${x}</option>`).join('');
     const range = v.range.from ? `${dateTime(v.range.from)} ～ ${v.range.to ? dateTime(v.range.to) : '現在'}` : '';
     main.innerHTML = `
     <div class="page-head"><div><p class="eyebrow">日結 · 營業日以開帳到日結為一輪，過午夜仍算開帳那天</p>
@@ -42,14 +45,17 @@
         <p>開帳清點 <b class="num">${money(d.float)}</b>　<a href="/cash.html">查看開帳 →</a></p>
         <h2>支出</h2>
         <p class="small muted">只有付款方式是「現金」的支出會從應有現金扣掉。</p>
-        <div class="tablewrap" tabindex="0" role="region" aria-label="支出列表"><table><thead><tr><th>類別</th><th class="r">金額</th><th>付款</th><th>備註</th><th>登記人</th></tr></thead><tbody>
-          ${v.expenses.map(e => `<tr><td>${esc(e.category)}</td><td class="r num">${money(e.amount)}</td><td>${esc(e.method || '現金')}</td><td>${esc(e.note)}</td><td>${esc(e.staff_name)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">還沒有支出。</td></tr>'}
+        <div class="tablewrap" tabindex="0" role="region" aria-label="支出列表"><table><thead><tr><th>類別</th><th class="r">金額</th><th>付款</th><th>備註</th><th>登記人</th><th></th></tr></thead><tbody>
+          ${v.expenses.map(e => `<tr><td>${esc(e.category)}</td><td class="r num">${money(e.amount)}</td><td>${esc(e.method || '現金')}</td><td>${esc(e.note)}</td><td>${esc(e.staff_name)}</td>
+            <td>${canFix(e) ? `<button type="button" class="small" data-expedit="${e.id}">修改</button> <button type="button" class="small" data-expdel="${e.id}">刪除</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">還沒有支出。</td></tr>'}
         </tbody></table></div>
-        <div class="row"><select id="expCat" aria-label="支出類別" ${expDis}>${EXP.map(x => `<option>${x}</option>`).join('')}</select>
-          <select id="expMethod" aria-label="付款方式" ${expDis}>${EXP_METHODS.map(x => `<option>${x}</option>`).join('')}</select>
-          <input id="expAmt" inputmode="numeric" size="6" placeholder="金額" aria-label="支出金額" ${expDis}>
-          <input id="expNote" size="12" placeholder="備註" aria-label="支出備註" ${expDis}>
-          <button type="button" data-exp ${expDis}>記一筆支出</button></div>
+        ${ed ? `<p class="notice gold small">正在修改 ${esc(ed.staff_name)} 記的支出：${esc(ed.category)} ${money(ed.amount)}。改好按「儲存修改」。</p>` : ''}
+        <div class="row"><select id="expCat" aria-label="支出類別" ${expDis}>${sel(EXP, ed && ed.category)}</select>
+          <select id="expMethod" aria-label="付款方式" ${expDis}>${sel(EXP_METHODS, ed && (ed.method || '現金'))}</select>
+          <input id="expAmt" inputmode="numeric" size="6" placeholder="金額" aria-label="支出金額" value="${ed ? ed.amount : ''}" ${expDis}>
+          <input id="expNote" size="12" placeholder="備註" aria-label="支出備註" value="${ed ? esc(ed.note) : ''}" ${expDis}>
+          ${ed ? `<button type="button" class="primary" data-exp ${expDis}>儲存修改</button><button type="button" data-expcancel>取消修改</button>`
+               : `<button type="button" data-exp ${expDis}>記一筆支出</button>`}</div>
       </section>
       <section class="card"><h2>投幣機（電燈、冷氣）</h2>
         <p class="small muted">填<b>投幣次數</b>，一次 50 元，旁邊會顯示金額。投幣機和娃娃機的錢不進櫃台抽屜：算使用營收，但不算實際收款與應有現金。</p>
@@ -131,8 +137,16 @@
     const d = b.dataset;
     if (d.step && d.d) { const input = main.querySelector(`input[data-d="${d.d}"]`); setTimeout(() => update({ denoms: { [d.d]: parseInt(input.value, 10) || 0 } }), 0); }
     else if ('exp' in d) run(async () => {
-      v = await api('/api/day/expense', { category: document.getElementById('expCat').value, amount: parseInt(document.getElementById('expAmt').value, 10) || 0, note: document.getElementById('expNote').value, method: document.getElementById('expMethod').value });
-      render(); toast('已記一筆支出'); });
+      const body = { category: document.getElementById('expCat').value, amount: parseInt(document.getElementById('expAmt').value, 10) || 0, note: document.getElementById('expNote').value, method: document.getElementById('expMethod').value };
+      const editing = expEdit;
+      v = editing ? await api('/api/day/expense/update', { id: editing, ...body }) : await api('/api/day/expense', body);
+      expEdit = null; render(); toast(editing ? '已修改支出' : '已記一筆支出'); });
+    else if (d.expedit) { expEdit = +d.expedit; render(); document.getElementById('expAmt').focus(); }
+    else if ('expcancel' in d) { expEdit = null; render(); }
+    else if (d.expdel) run(async () => {
+      const e = v.expenses.find(x => x.id === +d.expdel); if (!e) return;
+      if (!confirm(`刪除這筆支出？\n\n${e.category} ${money(e.amount)}（${e.method || '現金'}）${e.note ? '：' + e.note : ''}\n\n會記在操作紀錄。`)) return;
+      v = await api('/api/day/expense/delete', { id: e.id }); if (expEdit === e.id) expEdit = null; render(); toast('已刪除支出'); });
     else if ('close' in d) run(async () => {
       if (!confirm(`確定要日結 ${v.day.business_date}？鎖定後就不能再收款，要改得由有權限的人更正解鎖。`)) return;
       v = await api('/api/day/close', {}); me = await POS.header({ noTutorial: true }); render();

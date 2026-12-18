@@ -1326,13 +1326,54 @@ EXPENSE_CATS = ("進貨", "活動", "娃娃機補貨", "耗材", "維修", "設�
 EXPENSE_METHODS = ("現金", "轉帳", "LINE Pay", "其他")
 
 
-def add_expense(conn, staff, category, amount, note, method="現金"):
-    require(conn, staff, "CHECKOUT")
+def _check_expense(category, amount, method):
     method = (method or "現金").strip()
     if category not in EXPENSE_CATS or not _is_int(amount) or amount <= 0:
         raise PosError("請選類別並填大於 0 的金額")
     if method not in EXPENSE_METHODS:
         raise PosError("請選付款方式")
+    return method
+
+
+def _expense_text(e):
+    return f"{e['category']} {e['amount']} 元（{e['method'] or '現金'}）" + (f"「{e['note']}」" if e["note"] else "")
+
+
+def _own_expense(conn, staff, expense_id):
+    """改、刪支出：只能改這個營業日、還沒日結的；自己記的可以改，別人記的要有日結權限。"""
+    st = _assert_day_editable(conn)
+    e = conn.execute("select * from expenses where id = ?", (expense_id,)).fetchone() if _is_int(expense_id) else None
+    if not e or e["business_date"] != st["business_date"]:
+        raise PosError("找不到這筆支出（只能改這個營業日的）", 404)
+    if e["staff_name"] != staff["name"] and not can(conn, staff, "CLOSE_DAY"):
+        raise PosError("只能改自己記的支出；別人記的要由有日結權限的人改", 403, code="NO_PERMISSION")
+    return st, dict(e)
+
+
+def update_expense(conn, staff, expense_id, category, amount, note, method="現金"):
+    require(conn, staff, "CHECKOUT")
+    method = _check_expense(category, amount, method)
+    with tx(conn):
+        st, e = _own_expense(conn, staff, expense_id)
+        new = {"category": category, "amount": amount, "note": (note or "").strip(), "method": method}
+        conn.execute("update expenses set category = ?, amount = ?, note = ?, method = ? where id = ?",
+                     (category, amount, new["note"], method, e["id"]))
+        log(conn, staff, "開帳結班", f"修改支出（{e['staff_name']} 記的）：{_expense_text(e)} → {_expense_text(new)}")
+        enqueue_live_day(conn, st["business_date"])
+
+
+def delete_expense(conn, staff, expense_id):
+    require(conn, staff, "CHECKOUT")
+    with tx(conn):
+        st, e = _own_expense(conn, staff, expense_id)
+        conn.execute("delete from expenses where id = ?", (e["id"],))
+        log(conn, staff, "開帳結班", f"刪除支出（{e['staff_name']} 記的）：{_expense_text(e)}")
+        enqueue_live_day(conn, st["business_date"])
+
+
+def add_expense(conn, staff, category, amount, note, method="現金"):
+    require(conn, staff, "CHECKOUT")
+    method = _check_expense(category, amount, method)
     with tx(conn):
         st = _assert_day_editable(conn)
         conn.execute("""insert into expenses (business_date, category, amount, note, staff_name, created_at, shift_no, method)
