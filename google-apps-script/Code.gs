@@ -9,7 +9,7 @@
  * 更新：POS 設定頁會比對版本；Sheet 上比較舊時，照設定頁三步（複製 Code.gs → 貼上存檔 → 部署新版本）。
  * 改了這支程式就把 CODE_VERSION 加 1，POS 才知道 Sheet 上的是舊版。
  */
-var CODE_VERSION = 9;   // 9：每日頁品項表只列當天有賣的
+var CODE_VERSION = 10;  // 9：每日頁品項表只列當天有賣的；10：超過 17 項時最後一列合計「其他 N 項」
 var TX_HEADERS = ['單號', '營業日', '狀態', '完成時間', '付款方式', '應收', '品項小計', '議價折抵', '折扣原因', '停車代收', '會員', '收銀員', '作廢時間', '作廢人', '更新時間', '組合折扣', '套用組合', '作廢原因',
   '穿線收款', '應付教練', '館方服務費'];   // 穿線收款＝應付教練（線材＋工資）＋館方服務費；沒有穿線的單留空白
 
@@ -372,19 +372,19 @@ function buildDay_(sh, n, cfg) {
     var allArr = '{' + (all.length ? all.map(q_).join(';') : '""') + '}';
     // 只列當天有賣的：先照「報表品項」順序（別名合併），再接沒設定的品項（小計大的在前），最多 ITEM_ROWS 列
     var isCat = "($R$5:$R$400=" + q_(table) + ')';   // R～V 欄是當天品項暫存：分類、品名、單價、數量、小計
-    var qtys = [], rows = items.map(function (it) {
+    var rows = items.map(function (it) {
       var hit = isCat + '*ISNUMBER(MATCH($S$5:$S$400,{' + it.aliases.map(q_).join(';') + '},0))';
       var q = 'SUMPRODUCT(' + hit + ',$U$5:$U$400)', s = 'SUMPRODUCT(' + hit + ',$V$5:$V$400)';
-      qtys.push(q);
       return [q_(it.label), it.price === '' ? 'IF(' + q + '=0,"",' + s + '/' + q + ')' : it.price, q, s].join(',');
     });
-    var others = isCat + '*ISNA(MATCH($S$5:$S$400,' + allArr + ',0))';
     var rest = 'IFERROR(SORT(FILTER($S$5:$V$400,$R$5:$R$400=' + q_(table) + ',ISNA(MATCH($S$5:$S$400,' + allArr + ',0))),4,FALSE),{"",0,0,0})';
     var list = rows.length ? 'VSTACK({' + rows.join(';') + '},' + rest + ')' : rest;
-    put(cols[0] + 5, '=IFERROR(ARRAYFORMULA(ARRAY_CONSTRAIN(LET(t,' + list + ',FILTER(t,INDEX(t,0,3)<>0)),' + ITEM_ROWS + ',4)),"")');
-    var count = '(' + qtys.map(function (q) { return 'N(' + q + '<>0)'; }).concat(['SUMPRODUCT(' + others + ')']).join('+') + ')';
-    put(cols[0] + 23, '=IFERROR(ARRAYFORMULA(IF(' + count + '>' + ITEM_ROWS + ',"還有 "&(' + count + '-' + ITEM_ROWS +
-      ')&" 項沒列出，見「POS日結品項」","")),"")');
+    // 超過 ITEM_ROWS 項：前 ITEM_ROWS-1 項照列，最後一列合計「其他 N 項」（數量、小計加總），小計列照樣對得起來
+    var k = ITEM_ROWS - 1;
+    // 不用 TAKE／DROP（館方的 Sheets 不支援）；IF 不能包在 ARRAYFORMULA 裡（會變成逐格比對）
+    var top = 'ARRAY_CONSTRAIN(f,' + k + ',4)';
+    put(cols[0] + 5, '=IFERROR(LET(t,ARRAYFORMULA(' + list + '),f,FILTER(t,INDEX(t,0,3)<>0),n,ROWS(f),IF(n<=' + ITEM_ROWS +
+      ',f,VSTACK(' + top + ',{"其他 "&(n-' + k + ')&" 項","",SUM(INDEX(f,0,3))-SUM(INDEX(' + top + ',0,3)),SUM(INDEX(f,0,4))-SUM(INDEX(' + top + ',0,4))}))),"")');
   });
   put('A22', '飲料／食品小計'); put('D22', dv_('飲料食品'));
   put('F22', '商品／服務小計'); put('I22', dv_('商品'));
@@ -445,7 +445,7 @@ function buildDay_(sh, n, cfg) {
   sh.getRange('L5:M22').setNumberFormat('#,##0'); sh.getRange('B26:D34').setNumberFormat('#,##0');
   sh.getRange('G26:I34').setNumberFormat('#,##0'); sh.getRange('L26:L34').setNumberFormat('#,##0');
   sh.getRange('A38:M40').setNumberFormat('#,##0');
-  sh.getRange('A23:N23').setFontColor('#c5221f'); sh.getRange('K35').setFontColor('#c5221f');
+  sh.getRange('K35').setFontColor('#c5221f');
   sh.setColumnWidth(1, 170); sh.setColumnWidth(6, 170); sh.setColumnWidth(11, 120); sh.setColumnWidth(14, 160);
   sh.hideColumns(16, 7);   // P～V：日期鍵、列號、當天品項暫存
   sh.setFrozenRows(1);
