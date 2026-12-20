@@ -63,13 +63,15 @@ class PricingTest(unittest.TestCase):
 
 
 class BundlePricingTest(unittest.TestCase):
-    """組合優惠的帳：品項照原價記，整單另記一行組合折扣（不分攤）；品項小計 − 組合折扣 = 應收。"""
+    """組合優惠的帳：品項照原價記，整單另記一行組合折扣；品項小計 − 組合折扣 = 應收。
+    2026-12-20 起折扣也攤回品項（bundle_discount），攤回的加總要剛好等於組合折扣，報表才看得到折後價。"""
 
     def check_balanced(self, lines, apps):
         tot = pricing.totals(lines, bundle=pricing.bundle_total(apps))
         self.assertEqual(tot["gross"], sum(l["total"] for l in lines))
         self.assertEqual(tot["total"], tot["gross"] - sum(a["discount"] for a in apps))
-        self.assertNotIn("bundle_discount", lines[0])
+        self.assertEqual(sum(l["bundle_discount"] for l in lines), sum(a["discount"] for a in apps))
+        self.assertTrue(all(0 <= l["bundle_discount"] <= l["total"] for l in lines))
         return tot
 
     def test_set_percent_victor_three_piece(self):
@@ -174,11 +176,22 @@ class BundleFlowTest(FlowBase):
         t = service.transaction_payload(self.c, r["id"])
         self.assertEqual((t["total"], t["gross"], t["bundle_amount"]), (1692, 2130, 438))
         day = service.day_view(self.c)["summary"]
-        self.assertEqual((day["drink"], day["goods"], day["bundle"]), (40, 2090, 438))    # 分類是折扣前金額，組合折扣整筆扣
+        # 2026-12-20 起組合折扣攤回品項：分類是折後金額（可樂 40−20、球 2090−418），不再另扣
+        self.assertEqual((day["drink"], day["goods"], day["bundle"]), (20, 1672, 0))
+        self.assertEqual(day["reconcile"], day["actual"])
+        items = {i["name"]: (i["unit"], i["amount"]) for i in service.day_items(self.c, t["business_date"])}
+        self.assertEqual(items["可樂"], (10, 20))                                           # Sheet 每日頁品項也是折後價
+        sheet = json.loads(self.c.execute("select payload from outbox where kind = 'transaction'").fetchone()[0])
+        self.assertEqual(sum(l["total"] for l in sheet["lines"]), 1692)                    # POS明細小計加起來＝應收
+        # 舊單（沒攤回品項）照舊：分類是折扣前金額，組合折扣整筆扣
+        with db.tx(self.c):
+            self.c.execute("update transaction_lines set bundle_discount = 0 where tx_id = ?", (r["id"],))
+        day = service.day_view(self.c)["summary"]
+        self.assertEqual((day["drink"], day["goods"], day["bundle"]), (40, 2090, 438))
         self.assertEqual(day["reconcile"], day["actual"])
         prev = service.invoice_preview(self.c, self.boss, tx_id=r["id"])["detail"]
         self.assertEqual(sum(i["amount"] for i in prev["by_item"]) + sum(d["amount"] for d in prev["deductions"]), 1692)
-        self.assertIn("折扣（球組 8 折）", [d["name"] for d in prev["deductions"]])
+        self.assertIn("折扣（球組 8 折）", [d["name"] for d in prev["deductions"]])         # 舊單：折扣另列一行
         self.assertTrue(self.c.execute("select 1 from op_log where type = '組合優惠'").fetchone())
         service.void(self.c, self.boss, r["id"], "刷錯")
         self.assertEqual(service.day_view(self.c)["summary"]["bundle"], 0)

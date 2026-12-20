@@ -83,7 +83,8 @@ def price_line(line, when, promos):
 
 # ---------- 組合優惠 ----------
 # 三種：SET_PERCENT 整組打 N 折、SET_PRICE 整組固定 N 元、PAIR 同價位兩件（第二件打 N 折，0 = 免費＝買一送一）。
-# 帳務：進組合的品項照原價記，整單另記一行「組合折扣 −N」，不分攤回品項（日結的分類營收是折扣前金額）。
+# 帳務：進組合的品項照原價記，整單另記一行「組合折扣 −N」；2026-12-20 起折扣也照原價比例攤回各品項（bundle_discount），
+# 日結分類營收、Sheet 品項與明細都是折後金額（館方回報：組合折的小豆漿，後台還是原價）。舊單沒攤，日結照舊整筆扣。
 # 跟期間折扣比：一件商品只套一種，誰讓客人付得比較少就套誰；改價的品項不參加。一單可套幾次不限。
 
 def _pct(amount, percent):
@@ -137,12 +138,13 @@ def _best_application(b, free):
 
 def price_cart(lines, when, promos, bundles):
     """整台購物車計價。先逐項算期間折扣（price_line），再找組合。回傳 (lines, 套用紀錄)。
-    每行多出：bundle_qty（幾件進組合）、bundle_label。進組合的件數照原價算進 total，組合折扣只在套用紀錄裡。"""
+    每行多出：bundle_qty（幾件進組合）、bundle_label、bundle_discount。進組合的件數照原價算進 total，
+    組合折扣整單另計（totals 的 bundle），同時把折扣攤回各品項記在 bundle_discount，報表才看得到折後金額。"""
     priced = []
     for l in lines:
         l = dict(l)
         l.update(price_line(l, when, promos))
-        l.update(bundle_qty=0, bundle_label=None)
+        l.update(bundle_qty=0, bundle_label=None, bundle_discount=0)
         priced.append(l)
     active = [b for b in (bundles or []) if promo_active(b, when)]
     apps = []
@@ -171,6 +173,8 @@ def price_cart(lines, when, promos, bundles):
                 names = [x for x in (l["bundle_label"] or "").split("、") if x]
                 if b["name"] not in names:
                     l["bundle_label"] = "、".join(names + [b["name"]])
+            for u, share in zip(chosen, allocate(disc, [u["unit"] for u in chosen])):
+                priced[u["line"]]["bundle_discount"] += share
             apps.append({"bundle_id": b["id"], "name": b["name"], "discount": disc})
         for l in priced:
             if l["bundle_qty"]:
@@ -184,6 +188,26 @@ def price_cart(lines, when, promos, bundles):
         m["times"] += 1
         m["discount"] += a["discount"]
     return priced, list(merged.values())
+
+
+def allocate(amount, weights):
+    """把 amount 照 weights（原價）比例拆成整數，尾差給權重最大的那一份。"""
+    total = sum(weights)
+    if not total:
+        return [0] * len(weights)
+    shares = [amount * w // total for w in weights]
+    shares[max(range(len(weights)), key=lambda i: weights[i])] += amount - sum(shares)
+    return shares
+
+
+def net_line(l):
+    """報表用：扣掉攤回來的組合折扣後的小計與單價（單價除不盡留一位小數）。"""
+    total = l["total"] if l.get("total") is not None else l["unit"] * l["qty"]
+    net = total - (l.get("bundle_discount") or 0)
+    unit = l["final"] if l.get("final") is not None else l["unit"]
+    if l.get("bundle_discount") and l["qty"]:
+        unit = net // l["qty"] if net % l["qty"] == 0 else round(net / l["qty"], 1)
+    return net, unit
 
 
 def bundle_total(apps):
@@ -219,14 +243,15 @@ def day_summary(done_txs, day, expenses_total, cash_expenses=None):
                 continue
             passed = pass_through(l)
             s["stringer"] += passed
-            s[keys[l["category"]]] += l["total"] - passed
+            s[keys[l["category"]]] += net_line(l)[0] - passed   # 組合折扣已攤回品項，分類營收是折後金額
             if l.get("override_price") is not None:
                 s["override_discount"] += (l["unit"] - l["override_price"]) * l["qty"]
         split = stringing_split(t["lines"])
         s["stringing"] += split["total"]                      # 穿線收款總額；館方留的那份已經在 agency 裡，只列出來不重複加
         s["stringing_house"] += split["house"]
         s["parking"] += t["parking_amount"]
-        s["bundle"] += t.get("bundle_amount") or 0          # 組合折扣：各分類是折扣前金額，這裡整筆扣
+        # 組合折扣：已攤回品項的部分在分類裡扣過了；這裡只扣沒攤到的（2026-12-20 以前的舊單）
+        s["bundle"] += (t.get("bundle_amount") or 0) - sum(l.get("bundle_discount") or 0 for l in t["lines"])
         s["manual"] += t["manual_amount"]
         if t["method"] == "現金":
             s["cash_tx"] += t["total"]

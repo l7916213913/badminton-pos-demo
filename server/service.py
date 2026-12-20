@@ -1086,8 +1086,8 @@ def lock(conn, staff):
         if tot["over_limit"]:
             raise PosError("手動折抵超過可折抵的金額，請調整手動折抵", 409)
         for l in lines:
-            conn.execute("""update transaction_lines set final = ?, total = ?, label = ?, bundle_qty = ?, bundle_discount = 0, bundle_label = ?
-                where id = ?""", (l["final"], l["total"], l["label"], l["bundle_qty"], l["bundle_label"], l["id"]))
+            conn.execute("""update transaction_lines set final = ?, total = ?, label = ?, bundle_qty = ?, bundle_discount = ?, bundle_label = ?
+                where id = ?""", (l["final"], l["total"], l["label"], l["bundle_qty"], l["bundle_discount"], l["bundle_label"], l["id"]))
         conn.execute("update transactions set status = 'LOCKED', locked_at = ?, gross = ?, bundle_amount = ?, bundle_json = ? where id = ?",
                      (stamp(conn), tot["gross"], tot["bundle"], json.dumps(apps, ensure_ascii=False) if apps else None, t["id"]))
 
@@ -1235,12 +1235,13 @@ def invoice_preview(conn, staff, date=None, tx_id=None):
         t = conn.execute("select * from transactions where id = ? and status = 'DONE'", (tx_id,)).fetchone()
         if not t:
             raise PosError("找不到這筆已完成的交易", 404)
-        by_item, by_cat = [], {}
+        by_item, by_cat, allocated = [], {}, 0
         for l in _lines(conn, tx_id):
-            # 品項照原價（含期間折扣）列，組合折扣在下面另列一行「折扣」
-            amount = l["total"] if l["total"] is not None else l["unit"] * l["qty"]
+            # 品項列折後金額（期間折扣＋攤回的組合折扣）；舊單沒攤的組合折扣在下面另列一行「折扣」
+            amount, unit = pricing.net_line(l)
+            allocated += l["bundle_discount"] or 0
             key = CAT_NAMES.get(l["category"], l["category"])
-            by_item.append({"name": l["name"], "qty": l["qty"], "unit": l["final"] if l["final"] is not None else l["unit"],
+            by_item.append({"name": l["name"], "qty": l["qty"], "unit": unit,
                             "amount": amount, "category": key})
             by_cat[key] = by_cat.get(key, 0) + amount
         if t["parking_amount"]:   # 停車費是幫停車場代收，加在品項裡
@@ -1248,7 +1249,7 @@ def invoice_preview(conn, staff, date=None, tx_id=None):
                             "amount": t["parking_amount"], "category": "代收"})
             by_cat["代收"] = by_cat.get("代收", 0) + t["parking_amount"]
         deductions = []
-        for a in json.loads(t["bundle_json"] or "[]"):
+        for a in (json.loads(t["bundle_json"] or "[]") if not allocated else []):
             deductions.append({"name": f"折扣（{a['name']}" + (f" ×{a['times']}" if a["times"] > 1 else "") + "）", "amount": -a["discount"]})
         if t["manual_amount"]:
             deductions.append({"name": "手動折抵" + (f"（{t['manual_reason']}）" if t["manual_reason"] else ""), "amount": -t["manual_amount"]})
@@ -1481,7 +1482,12 @@ def _enqueue(conn, kind, key, payload):
 
 
 def enqueue_transaction(conn, tx_id):
-    _enqueue(conn, "transaction", tx_id, transaction_payload(conn, tx_id))
+    t = transaction_payload(conn, tx_id)
+    for l in t["lines"]:
+        if l.get("bundle_discount"):
+            # Sheet「POS明細」的成交價、小計寫折後金額（組合折扣攤回品項）；整單的組合折扣欄照舊
+            l["total"], l["final"] = pricing.net_line(l)
+    _enqueue(conn, "transaction", tx_id, t)
 
 
 REPORT_CATS = {"drink": "飲料食品", "goods": "商品服務", "agency": "商品服務"}   # 館方每日頁的兩張品項表
@@ -1496,9 +1502,9 @@ def day_items(conn, date):
             cat = REPORT_CATS.get(l["category"])
             if not cat or l["kind"] == "planuse":
                 continue
-            total = l["total"] if l["total"] is not None else l["unit"] * l["qty"]
+            total, unit = pricing.net_line(l)          # 組合折扣攤回後的金額
             amount = total - pricing.pass_through(l)
-            name, unit = l["name"], (l["final"] if l["final"] is not None else l["unit"])
+            name = l["name"]
             if l.get("house_cut") is not None:
                 # 穿線：館方表只記館方留下的錢，寫成「球拍代收」；全給教練的（換孔丁）不列
                 if amount <= 0:
