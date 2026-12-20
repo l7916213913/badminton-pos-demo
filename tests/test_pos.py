@@ -53,11 +53,11 @@ class PinLockTest(FlowBase):
 class CourtPeriodTest(FlowBase):
     def test_court_period_hint(self):
         from datetime import datetime as dt
-        self.assertEqual(service.court_period(dt(2026, 11, 24, 15, 0)), "平日離峰")    # 週二下午
+        self.assertEqual(service.court_period(dt(2026, 11, 24, 15, 0)), "活動價")    # 週二下午
         self.assertEqual(service.court_period(dt(2026, 11, 24, 18, 0)), "平日尖峰")
         self.assertEqual(service.court_period(dt(2026, 11, 24, 7, 59)), None)
         self.assertEqual(service.court_period(dt(2026, 11, 28, 10, 0)), "假日")        # 週六
-        self.assertEqual(service.catalog(self.c)["court_now"], "平日離峰")             # 照 POS 時間（測試設成週二 15:00）
+        self.assertEqual(service.catalog(self.c)["court_now"], "活動價")             # 照 POS 時間（測試設成週二 15:00）
 
 
 class FlowTest(FlowBase):
@@ -237,7 +237,7 @@ class PartnerTest(FlowBase):
         service.update_product(self.c, self.boss, rows["乙大學"]["id"], note="合約到 2027-06")
         self.open()
         rz, pk = rows["甲醫院"]["barcode"], rows["乙大學"]["barcode"]
-        normal = self.c.execute("select barcode from products where name like '場租 平日離峰%'").fetchone()[0]
+        normal = self.c.execute("select barcode from products where name like '場租 活動價%'").fetchone()[0]
         self.sell(self.pt, rz, rz, normal)
         self.sell(self.pt, pk)
         voided = self.sell(self.pt, pk)
@@ -266,7 +266,7 @@ class PartnerTest(FlowBase):
         db.init(self.c, "2026-11-24 08:00")
         got = {r["barcode"]: (r["partner"], r["category"], r["name"]) for r in self.c.execute("select * from products where barcode like '9990%'")}
         self.assertEqual(got, {"999001": ("甲醫院", "court", "包場 甲醫院（每小時）"), "999002": ("乙大學", "court", "包場 乙大學（每小時）")})
-        self.assertIsNone(self.c.execute("select partner from products where name like '場租 平日離峰%'").fetchone()[0])
+        self.assertIsNone(self.c.execute("select partner from products where name like '場租 活動價%'").fetchone()[0])
 
 
 class DayReportPayloadTest(FlowBase):
@@ -669,6 +669,16 @@ class AppsScriptRunTest(FlowBase):
         out = self.run_gas(calls, old_sheets=[{"name": "停車費 2026-11", "rows": kept}])
         self.assertTrue(all(r["ok"] for r in out["results"]), out["results"])
         self.assertEqual(out["sheets"]["停車費 2026-11"], kept)
+
+    def test_court_rename_to_event_price(self):
+        # 館方要求「平日離峰」改叫「活動價」：舊資料庫升級時改名、價錢條碼不變；已經有新名稱就不重複改
+        old = self.c.execute("select id, barcode, price from products where name = '場租 活動價（每小時）'").fetchone()
+        self.c.execute("update products set name = '場租 平日離峰（每小時）' where id = ?", (old["id"],))
+        self.c.execute("delete from settings where key = 'court_rename_v1'")
+        db.init(self.c, "2026-12-20 10:00")
+        p = self.c.execute("select name, barcode, price from products where id = ?", (old["id"],)).fetchone()
+        self.assertEqual(tuple(p), ("場租 活動價（每小時）", old["barcode"], old["price"]))
+        self.assertIsNone(self.c.execute("select 1 from products where name like '%平日離峰%'").fetchone())
 
     def test_parking_only_checkout(self):
         # 只收停車費（沒有買東西）也可以結帳；空的購物車還是不能確認

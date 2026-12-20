@@ -539,7 +539,7 @@ def court_period(when):
     if when.hour >= 18:
         return "平日尖峰"
     if when.hour >= 8:
-        return "平日離峰"
+        return "活動價"   # 2026-12-20 平日離峰改名活動價，平日白天照樣標「現在」
     return None
 
 

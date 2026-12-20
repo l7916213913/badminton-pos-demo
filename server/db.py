@@ -150,7 +150,7 @@ SEED_PRODUCTS = {
 }
 
 # 場租：每種費率一個店內條碼（EAN-13，開頭 29 是店內碼範圍）。改價不換條碼。
-SEED_COURTS = [("場租 平日離峰（每小時）", 350), ("場租 平日尖峰（每小時）", 450), ("場租 假日（每小時）", 450)]
+SEED_COURTS = [("場租 活動價（每小時）", 350), ("場租 平日尖峰（每小時）", 450), ("場租 假日（每小時）", 450)]
 
 
 def ean13(first12):
@@ -370,6 +370,12 @@ def init(conn, now_text):
                 if not conn.execute("select 1 from products where name = ?", (f"穿線 {new}",)).fetchone():
                     conn.execute("update products set name = ? where name = ?", (f"穿線 {new}", f"穿線 {old}"))
             conn.execute("insert into settings (key, value) values ('string_names_v1', '1')")
+    if not conn.execute("select 1 from settings where key = 'court_rename_v1'").fetchone():
+        # 2026-12-20 館方要求：「平日離峰」改叫「活動價」（價錢不變；舊交易保留原名）
+        with tx(conn):
+            if not conn.execute("select 1 from products where name = '場租 活動價（每小時）'").fetchone():
+                conn.execute("update products set name = '場租 活動價（每小時）', updated_at = ? where name = '場租 平日離峰（每小時）' and category = 'court'", (now_text,))
+            conn.execute("insert into settings (key, value) values ('court_rename_v1', '1')")
     if not conn.execute("select 1 from settings where key = 'partner_v1'").fetchone():
         _migrate_partners(conn, now_text)
     if not conn.execute("select 1 from settings where key = 'parking_code'").fetchone():
