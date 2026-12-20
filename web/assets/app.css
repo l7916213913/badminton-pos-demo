@@ -110,7 +110,7 @@ button.small{min-height:34px;padding:4px 10px}
 /* 結帳購物車：綠框＋標題列（件數、應收），比快捷鍵醒目 */
 .cartbox{border:2px solid var(--court);border-radius:10px;overflow:hidden;background:var(--surface)}
 .cartbox .cart-head{display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--court);color:var(--court-ink);padding:8px 14px;font-size:19px;font-weight:800}
-.cartbox .cart-head small{font-size:13px;font-weight:600;margin-left:10px;opacity:.9}
+.cartbox .cart-head small{font-size:13px;font-weight:600;opacity:.9}
 .cartbox .cart{margin-top:0}
 .cartbox .cart th,.cartbox .cart td{padding-left:12px;padding-right:12px}
 .cartbox .cart td{font-size:16px}
@@ -134,8 +134,14 @@ button.small{min-height:34px;padding:4px 10px}
 .seg{display:flex;flex-wrap:wrap;gap:6px}
 .sticky{position:sticky;top:96px}
 /* 結帳收款區：筆電螢幕矮時，收款區最高到螢幕底、裡面自己捲；「完成收款」「確認」固定在收款區最下面，不用捲頁面就按得到 */
-@media (min-width:961px){#pay.sticky{max-height:calc(100vh - 110px);overflow-y:auto;overscroll-behavior:contain}}
-#pay .payfoot,#pay [data-lock],#pay [data-complete]{position:sticky;bottom:0;z-index:2;box-shadow:0 -10px 0 0 var(--surface)}
+/* 結帳右欄：購物車在上、收款在下，一起固定在畫面右邊 */
+.side{display:grid;gap:12px;align-content:start;min-width:0}
+@media (min-width:961px){#side.sticky{max-height:calc(100vh - 110px);overflow-y:auto;overscroll-behavior:contain}}
+.side .cart-scroll{max-height:36vh;overflow-y:auto}
+.side.locked .cart-scroll{max-height:20vh}
+.side .cart .qty input{width:52px}
+.linkish{min-height:28px;padding:2px 8px;margin-top:4px}
+#pay .payfoot,#pay [data-lock],#pay [data-complete]{position:sticky;bottom:0;z-index:2;box-shadow:0 -10px 0 0 var(--surface),0 -12px 0 0 var(--paper)}
 #pay .payfoot{background:var(--surface);display:grid;gap:6px;padding-top:4px}
 #pay .payfoot [data-complete]{position:static;box-shadow:none}
 details.box{border:1px solid var(--line);border-radius:6px;padding:8px 10px;background:var(--surface-2)}

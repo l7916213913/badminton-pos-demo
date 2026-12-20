@@ -93,7 +93,7 @@
   }
 
   function priceEditor(l) {
-    return `<tr><td colspan="5"><div class="notice gold stack">
+    return `<tr><td colspan="3"><div class="notice gold stack">
       <b>改「${esc(l.name)}」的成交價（原價 ${money(l.unit)}，不能高於原價，要填原因）</b>
       <div class="form"><label>成交價<input id="opPrice" inputmode="numeric" value="${l.final}"></label>
         <label style="grid-column:span 2">原因<input id="opReason" maxlength="60" placeholder="例：老闆同意熟客價" value="${esc(l.override_reason || '')}"></label></div>
@@ -101,31 +101,30 @@
         ${l.override_price != null ? `<button type="button" data-op-clear="${l.id}">恢復原價</button>` : ''}<button type="button" data-op-cancel>不要</button></div></div></td></tr>`;
   }
 
+  // 購物車放右欄收款上面：左邊怎麼搜尋、展開都不會把它擠下去。窄欄所以單價寫在品名下面
   function cartTable(draft) {
     const t = cart.tx, tot = cart.totals;
     const count = cart.lines.reduce((n, l) => n + l.qty, 0);
-    const head = `<div class="cart-head"><span>購物車${count || t.parking_hours ? `<small>${cart.lines.length} 項 · 共 ${count} 件${t.parking_hours ? ` · 停車 ${t.parking_hours} 小時` : ''}</small>` : ''}</span><span class="num">${money(tot.total)}</span></div>`;
-    if (!cart.lines.length && !t.parking_hours && !t.manual_amount) return `<div class="cartbox">${head}<p class="muted cart-empty">購物車是空的：刷條碼、按場租快捷，或用「手動找商品」。</p></div>`;
+    const head = `<div class="cart-head"><span>購物車</span><small>${count || t.parking_hours ? `${cart.lines.length} 項 · 共 ${count} 件${t.parking_hours ? ` · 停車 ${t.parking_hours} 小時` : ''}` : '還沒有東西'}</small></div>`;
+    if (!cart.lines.length && !t.parking_hours && !t.manual_amount) return `<div class="cartbox">${head}<p class="muted cart-empty">刷條碼、按場租快捷，或用「手動找商品」加入。</p></div>`;
     let rows = cart.lines.map(l => {
       const changed = l.final !== l.unit;
       const bq = l.bundle_qty || 0;
       return `<tr><td class="name"><b>${esc(l.name)}</b>${l.label ? ` <span class="chip ${l.override_price != null ? '' : 'green'}">${esc(l.label)}</span>` : ''}${l.bundle_label ? ` <span class="chip gold">組合：${esc(l.bundle_label)}</span>` : ''}
-          <div class="sub">${CATS[l.category] || ''}${bq && bq < l.qty ? ` · 其中 ${bq} 件參加組合（原價 ${money(l.unit)}）` : ''}</div></td>
-        <td class="r num">${changed ? `<s>${money(l.unit)}</s>` : ''}${money(l.final)}</td>
+          <div class="sub">${changed ? `<s>${money(l.unit)}</s> ` : ''}${money(l.final)}${CATS[l.category] ? ` · ${CATS[l.category]}` : ''}${bq && bq < l.qty ? ` · 其中 ${bq} 件參加組合` : ''}</div></td>
         <td>${draft ? `<span class="qty"><button type="button" data-qty="-1" data-line="${l.id}" aria-label="減一">−</button>
             <input type="number" min="0" max="999" value="${l.qty}" data-setqty="${l.id}" aria-label="${esc(l.name)} 數量">
             <button type="button" data-qty="1" data-line="${l.id}" aria-label="加一">＋</button></span>` : `<span class="num">× ${l.qty}</span>`}</td>
-        <td class="r num"><b>${money(l.total)}</b></td>
-        <td class="r">${draft && l.kind === 'sale' && can('OVERRIDE_PRICE') ? `<button type="button" class="small" data-op-open="${l.id}">改價</button>` : ''}</td></tr>` + (ui.priceLine === l.id ? priceEditor(l) : '');
+        <td class="r num"><b>${money(l.total)}</b>${draft && l.kind === 'sale' && can('OVERRIDE_PRICE') ? `<br><button type="button" class="small linkish" data-op-open="${l.id}">改價</button>` : ''}</td></tr>` + (ui.priceLine === l.id ? priceEditor(l) : '');
     }).join('');
-    (cart.bundles || []).forEach(a => { rows += `<tr class="deduct"><td class="name"><b>折扣（${esc(a.name)}）</b><div class="sub">組合優惠${a.times > 1 ? ` · 套用 ${a.times} 次` : ''}</div></td><td></td><td></td>
-      <td class="r num"><b>${money(-a.discount)}</b></td><td></td></tr>`; });
-    if (t.manual_amount) rows += `<tr class="deduct"><td class="name"><b>議價折抵</b><div class="sub">${esc(t.manual_reason || '沒填原因')} · ${esc(t.manual_by || '')}</div></td><td></td><td></td>
-      <td class="r num"><b>${money(-t.manual_amount)}</b></td><td class="r">${can('MANUAL_DISCOUNT') ? '<button type="button" class="small" data-manual>修改</button>' : ''}</td></tr>`;
-    if (t.parking_hours) rows += `<tr><td class="name"><b>停車費（代收）</b><div class="sub">幫停車場代收 · ${parkHint()}</div></td><td></td>
-      <td><span class="qty"><button type="button" data-park="-1" aria-label="少一小時">−</button><input type="number" min="0" max="99" value="${t.parking_hours}" data-setpark aria-label="停車小時">
-        <button type="button" data-park="1" aria-label="多一小時">＋</button></span> <span class="small muted">小時</span></td><td class="r num"><b>${money(tot.parking)}</b></td><td></td></tr>`;
-    return `<div class="cartbox">${head}<table class="cart"><thead><tr><th>品項</th><th class="r">單價</th><th>數量</th><th class="r">小計</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    (cart.bundles || []).forEach(a => { rows += `<tr class="deduct"><td class="name"><b>折扣（${esc(a.name)}）</b><div class="sub">組合優惠${a.times > 1 ? ` · 套用 ${a.times} 次` : ''}</div></td><td></td>
+      <td class="r num"><b>${money(-a.discount)}</b></td></tr>`; });
+    if (t.manual_amount) rows += `<tr class="deduct"><td class="name"><b>議價折抵</b><div class="sub">${esc(t.manual_reason || '沒填原因')} · ${esc(t.manual_by || '')}</div></td><td></td>
+      <td class="r num"><b>${money(-t.manual_amount)}</b>${can('MANUAL_DISCOUNT') ? '<br><button type="button" class="small linkish" data-manual>修改</button>' : ''}</td></tr>`;
+    if (t.parking_hours) rows += `<tr><td class="name"><b>停車費（代收）</b><div class="sub">${parkHint()}</div></td>
+      <td>${!draft ? `<span class="num">${t.parking_hours} 小時</span>` : `<span class="qty"><button type="button" data-park="-1" aria-label="少一小時">−</button><input type="number" min="0" max="99" value="${t.parking_hours}" data-setpark aria-label="停車小時">
+        <button type="button" data-park="1" aria-label="多一小時">＋</button></span> <span class="small muted">小時</span>`}</td><td class="r num"><b>${money(tot.parking)}</b></td></tr>`;
+    return `<div class="cartbox">${head}<div class="cart-scroll" id="cartScroll"><table class="cart"><tbody>${rows}</tbody></table></div></div>`;
   }
 
   function invoiceBox() {
@@ -188,9 +187,10 @@
         <div class="scanbox" style="margin-top:12px"><input id="scan" autocomplete="off" placeholder="掃描或輸入條碼（場租、商品、暢打、停車費）" aria-label="掃碼欄"></div>
         ${ui.scanMsg && !ui.newCode ? `<p class="${ui.scanMsg.ok ? 'okbox' : 'msg'} scanmsg">${esc(ui.scanMsg.text)}</p>` : ''}
         ${newProductForm()}${searchPanel(!draft)}${quickBar(!draft)}
-        <div style="margin-top:16px">${cartTable(draft)}</div>
       </section>
-      <section class="card sticky" id="pay">${payPanel()}</section></div>`;
+      <aside class="side sticky${draft ? '' : ' locked'}" id="side">${cartTable(draft)}<section class="card" id="pay">${payPanel()}</section></aside></div>`;
+    const cs = document.getElementById('cartScroll'); if (cs) cs.scrollTop = cs.scrollHeight;   // 剛加的在最下面：自動捲到看得到
+    if (!draft) { const sd = document.getElementById('side'); if (sd) sd.scrollTop = sd.scrollHeight; }   // 鎖定後收款在右欄下面：捲到看得到付款方式
     if (ui.newCode && can('MANAGE_PRODUCTS')) document.getElementById('npName').focus();
     else if (ui.priceLine != null) document.getElementById('opPrice')?.focus();
     else if (focusId && ['searchBox', 'recvOther', 'invCarrier', 'invBan', 'invTitle', 'invDonate'].includes(focusId)) {
