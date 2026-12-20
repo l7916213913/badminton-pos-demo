@@ -196,6 +196,53 @@ class BundleFlowTest(FlowBase):
         service.void(self.c, self.boss, r["id"], "刷錯")
         self.assertEqual(service.day_view(self.c)["summary"]["bundle"], 0)
 
+    def test_promo_bundle_manual_parking_all_add_up(self):
+        """期間折扣＋組合優惠＋議價折抵＋停車同一單：每個出口（結帳、交易、日結、Sheet 每日品項與明細、補開發票）金額一致、沒跑掉。
+        可樂特價 15（原 20）又有買一送一：3 瓶裡 2 瓶進組合（原價 40 − 送 20），1 瓶特價 15 → 同一行混兩種折扣。"""
+        self.add_cola_bogo()
+        service.create_promotion(self.c, self.boss, {"name": "可樂特價", "kind": "PRICE", "price": 15, "scope": "PRODUCTS",
+                                                     "product_ids": [self.cola], "date_from": "2026-11-24", "date_to": "2026-11-30"})
+        service.create_bundle(self.c, self.boss, {"name": "球組 8 折", "kind": "SET_PERCENT", "percent": "8", "date_from": "2026-11-24", "date_to": "2026-11-30",
+                                                  "slots": [{"scope": "PRODUCTS", "product_ids": [self.ace], "qty": 1},
+                                                            {"scope": "PRODUCTS", "product_ids": [self.blue], "qty": 1}]})
+        for b in (self.cola_code,) * 3 + (self.ace_code, self.blue_code):               # 可樂 ×3、ACE 1160、藍蓋 930
+            service.add_product(self.c, self.pt, barcode=b)
+        service.set_parking(self.c, self.pt, 1)                                           # 停車 30（代收）
+        service.set_manual(self.c, self.pt, 50, "預約已付")
+        cart = service.cart_view(self.c, self.pt)
+        self.assertEqual({a["name"]: a["discount"] for a in cart["bundles"]}, {"可樂買一送一": 20, "球組 8 折": 418})
+        # 品項小計 15 + 40 + 1160 + 930 = 2145；應收 2145 − 組合 438 − 議價 50 + 停車 30 = 1687
+        self.assertEqual((cart["totals"]["gross"], cart["totals"]["total"]), (2145, 1687))
+        service.lock(self.c, self.pt)
+        r = service.complete(self.c, self.pt, "現金", 2000, True)
+        t = service.transaction_payload(self.c, r["id"])
+        self.assertEqual((t["total"], t["gross"], t["bundle_amount"], t["manual_amount"], t["parking_amount"]), (1687, 2145, 438, 50, 30))
+        cola = next(l for l in t["lines"] if l["product_id"] == self.cola)
+        self.assertEqual((cola["qty"], cola["bundle_qty"], cola["total"], cola["bundle_discount"]), (3, 2, 55, 20))
+        self.assertEqual(sum(l["bundle_discount"] for l in t["lines"]), 438)              # 攤回的加總＝組合折扣，一塊都不差
+        net = 2145 - 438                                                                  # 品項折後合計 1707
+        # 日結：分類是折後金額，組合不再另扣；對帳＝實收
+        day = service.day_view(self.c)["summary"]
+        self.assertEqual((day["drink"], day["goods"], day["bundle"], day["manual"], day["parking"]), (35, 1672, 0, 50, 30))
+        self.assertEqual(day["usage"], net - 50)
+        self.assertEqual((day["actual"], day["reconcile"]), (1687, 1687))
+        # Sheet 每日頁品項：折後金額，加總＝品項折後合計
+        items = service.day_items(self.c, t["business_date"])
+        self.assertEqual(sum(i["amount"] for i in items), net)
+        self.assertEqual({i["name"]: i["amount"] for i in items}["可樂"], 35)
+        # Sheet POS明細：小計加總＝品項折後合計；POS交易的應收、組合、議價照記
+        sheet = json.loads(self.c.execute("select payload from outbox where kind = 'transaction'").fetchone()[0])
+        self.assertEqual(sum(l["total"] for l in sheet["lines"]), net)
+        self.assertEqual((sheet["total"], sheet["bundle_amount"], sheet["manual_amount"]), (1687, 438, 50))
+        # 補開發票：品項（含停車代收）＋折抵＝應收，組合不重複扣
+        prev = service.invoice_preview(self.c, self.boss, tx_id=r["id"])["detail"]
+        self.assertEqual(sum(i["amount"] for i in prev["by_item"]) + sum(d["amount"] for d in prev["deductions"]), 1687)
+        self.assertNotIn("折扣", "".join(d["name"] for d in prev["deductions"] if not d["name"].startswith("手動")))
+        # 作廢後全部歸零
+        service.void(self.c, self.boss, r["id"], "刷錯")
+        day = service.day_view(self.c)["summary"]
+        self.assertEqual((day["drink"], day["goods"], day["manual"], day["actual"]), (0, 0, 0, 0))
+
     def test_unlock_recomputes_and_end_bundle(self):
         self.add_cola_bogo()
         service.add_product(self.c, self.pt, barcode=self.cola_code)

@@ -186,7 +186,7 @@ flowchart TD
     R --> U["店裡 POS 下載、比對 SHA-256<br>不符就不更新；更新前先備份，可還原"]
 ```
 
-- **79 個自動測試**：只用 Python 標準函式庫，每個測試用獨立的暫存資料庫，Google Sheet 與 GitHub 都用假的回應，不碰真資料。每個測試在測什麼見 [docs/TESTS.md](docs/TESTS.md)。
+- **80 個自動測試**：只用 Python 標準函式庫，每個測試用獨立的暫存資料庫，Google Sheet 與 GitHub 都用假的回應，不碰真資料。每個測試在測什麼見 [docs/TESTS.md](docs/TESTS.md)。
 - **實際執行到的程式行數**（`py -3 tools/coverage_report.py` 量的，不用另外裝套件）：
 
 | 檔案 | 內容 | 核心測試 | 全部測試 |

@@ -1,10 +1,10 @@
 # 自動測試
 
-79 個測試，分兩級：
+80 個測試，分兩級：
 
 | 級別 | 檔案 | 數量 | 範圍 | 沒過的後果 |
 | --- | --- | --- | --- | --- |
-| **核心** | `tests/test_core.py` | 36 | 算錢、結帳收款、開帳日結、資料庫升級 | **一律不准發版** |
+| **核心** | `tests/test_core.py` | 37 | 算錢、結帳收款、開帳日結、資料庫升級 | **一律不准發版** |
 | 其他 | `tests/test_pos.py` | 43 | Google Sheet 回寫、管理功能、線上更新、資料遷移 | 預設不發版；確定不影響算錢時可加 `--allow-other-fail` |
 
 共用的測試資料（建好的資料庫、三位測試人員、假日期）在 `tests/fixtures.py`。測試只用 Python 標準函式庫，不連網路、不碰正式資料庫：每個測試開一個暫存 SQLite，Google Sheet 和 GitHub 都用假的回應代替；Code.gs 用 `tests/gas_harness.js` 在 node 裡配假的試算表執行。
@@ -18,7 +18,7 @@ py -3 -m unittest discover -s tests        # 全部（約 8 秒）
 
 `tools/release.py` 發版前自動照這個順序跑：核心 → 其他。核心沒全過就停在那裡，不打包、不上傳。
 
-## 核心（36）
+## 核心（37）
 
 **價格計算**（純函式，`server/pricing.py`）
 
@@ -47,7 +47,8 @@ py -3 -m unittest discover -s tests        # 全部（約 8 秒）
 | set_needs_every_slot | 套組每項都買齊才成立 |
 | set_percent_victor_three_piece | 三件套整組打折 |
 | set_price | 套組固定價 |
-| bundle_end_to_end_accounting | 組合從結帳到日結入帳整段 |
+| bundle_end_to_end_accounting | 組合從結帳到日結入帳整段；折扣攤回品項，舊單照舊整筆扣 |
+| promo_bundle_manual_parking_all_add_up | 期間折扣＋組合＋議價＋停車同一單（同一行混兩種折扣）：結帳、交易、日結、Sheet 品項與明細、補開發票金額都一致，作廢歸零 |
 | unlock_recomputes_and_end_bundle | 取消鎖定後重算、結束組合 |
 
 **結帳收款**
