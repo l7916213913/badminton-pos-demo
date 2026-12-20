@@ -47,7 +47,7 @@
     const codes = ui.showCodes ? `<div class="codes">${courts().map(p => `<div class="codecard">${POS.ean13svg(p.barcode)}<b>${esc(p.name)}</b><span class="small num">${money(p.price)}</span></div>`).join('')}
         <div class="codecard">${POS.ean13svg(cart.parking_code)}<b>停車費（每小時，代收）</b><span class="small num">+${money(cart.parking_rate)}</span></div></div>
         <p class="small muted" style="margin-top:6px">可以用掃描槍直接刷螢幕上的條碼，也可以到 <a href="/barcodes.html" target="_blank">條碼卡</a> 印出來放櫃台。</p>` : '';
-    // 館方要求：快捷只留場租；暢打、停車費用「手動找商品」或刷條碼
+    // 館方要求：快捷只留場租；暢打、停車費在「手動找商品」（停車費有自己的分頁）
     return `<div class="spread" style="margin-top:14px"><h3 style="margin:0">快捷：場租（每小時）</h3>
         <button type="button" class="small" data-codes>${ui.showCodes ? '收起條碼' : '顯示條碼（刷螢幕）'}</button></div>
       <div class="quick">${items}</div>${codes}`;
@@ -61,14 +61,16 @@
     const list = cat.products.filter(p => p.active && (!ui.searchCat || p.category === ui.searchCat) &&
       (!q || p.name.toLowerCase().includes(q) || p.barcode.includes(q) || (CATS[p.category] || '').includes(q))).sort(bySort);
     // 停車費不是商品主檔裡的品項：搜「停車」或看全部、代收時列在最前面，按一次加 1 小時
-    const park = (!ui.searchCat || ui.searchCat === 'agency') && (!q || '停車費 代收 parking'.includes(q))
-      ? `<button type="button" class="parking" data-parkadd="1"><span>停車費（代收）+1 小時 · ${parkHint()}</span><span class="num">+${money(cart.parking_rate)}</span></button>` : '';
+    // 停車費不是商品主檔裡的品項：「停車費」分頁（或在全部搜「停車」）列 +1／+2 小時
+    const parkBtns = [1, 2].map(h => `<button type="button" class="parking" data-parkadd="${h}"><span>停車費 ${h} 小時（代收）</span><span class="num">+${money(cart.parking_rate * h)}</span></button>`).join('');
+    if (ui.searchCat === 'parking') return parkBtns + `<p class="small muted" style="grid-column:1/-1;margin:4px 0 0">幫停車場代收 · ${parkHint()}</p>`;
+    const park = !ui.searchCat && q && '停車費 parking'.includes(q) ? parkBtns : '';
     return (park + list.map(p => `<button type="button" data-pid="${p.id}" ${locked ? 'disabled' : ''}><span>${esc(p.name)}</span><span class="num">${money(p.price)}</span></button>`).join('')) || '<p class="muted">找不到符合的商品。</p>';
   }
 
   function searchPanel(locked) {
     if (ui.search === null) return '';
-    const cats = [['', '全部'], ...Object.entries(CATS)];
+    const cats = [['', '全部'], ...Object.entries(CATS), ['parking', '停車費']];
     return `<div class="notice" style="margin-top:10px"><label class="field">手動找商品（品名、部分條碼或分類）<input id="searchBox" value="${esc(ui.search)}" autocomplete="off" placeholder="例：豆漿、2000001、穿線、停車、暢打"></label>
       <div class="seg" role="group" aria-label="分類" style="margin-top:8px">${cats.map(([k, v]) => `<button type="button" data-scat="${k}" aria-pressed="${ui.searchCat === k}">${esc(v)}</button>`).join('')}</div>
       <div class="seg" role="group" aria-label="排序" style="margin-top:6px">${Object.entries(SORTS).map(([k, v]) => `<button type="button" data-ssort="${k}" aria-pressed="${ui.searchSort === k}">${v}</button>`).join('')}</div>
