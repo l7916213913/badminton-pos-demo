@@ -123,6 +123,11 @@ button.small{min-height:34px;padding:4px 10px}
 .pay button[aria-pressed="true"],.seg button[aria-pressed="true"]{background:var(--court);color:var(--court-ink);border-color:var(--court)}
 .seg{display:flex;flex-wrap:wrap;gap:6px}
 .sticky{position:sticky;top:96px}
+/* 結帳收款區：筆電螢幕矮時，收款區最高到螢幕底、裡面自己捲；「完成收款」「確認」固定在收款區最下面，不用捲頁面就按得到 */
+@media (min-width:961px){#pay.sticky{max-height:calc(100vh - 110px);overflow-y:auto;overscroll-behavior:contain}}
+#pay .payfoot,#pay [data-lock],#pay [data-complete]{position:sticky;bottom:0;z-index:2;box-shadow:0 -10px 0 0 var(--surface)}
+#pay .payfoot{background:var(--surface);display:grid;gap:6px;padding-top:4px}
+#pay .payfoot [data-complete]{position:static;box-shadow:none}
 details.box{border:1px solid var(--line);border-radius:6px;padding:8px 10px;background:var(--surface-2)}
 details.box summary{cursor:pointer;font-weight:700;min-height:28px}
 

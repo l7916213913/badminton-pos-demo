@@ -154,16 +154,16 @@
         h += `<div class="pay" role="group" aria-label="付款方式">${['現金', '轉帳', 'TWQR', 'LINE Pay'].map(m => `<button type="button" data-method="${m}" aria-pressed="${ui.method === m}">${m}</button>`).join('')}</div>`;
         if (ui.method === '現金') {
           const quick = [tot.total, ...[50, 100, 500, 1000, 2000].filter(v => v > tot.total)].slice(0, tot.total < 50 ? 5 : 4);
-          const ok = ui.received != null && ui.received >= tot.total;
           h += `<div class="row">${quick.map((v, i) => `<button type="button" class="small" data-recv="${v}" aria-pressed="${ui.received === v}">${i === 0 ? '剛好 ' : ''}${money(v)}</button>`).join('')}</div>
-            <label class="field">收到現金<input id="recvOther" inputmode="numeric" value="${ui.received ?? ''}" placeholder="輸入收到的金額"></label>
-            <div class="tot"><span>找零</span><span class="num" style="font-size:22px;font-weight:800" id="change">${ok ? money(ui.received - tot.total) : '—'}</span></div>`;
+            <label class="field">收到現金<input id="recvOther" inputmode="numeric" value="${ui.received ?? ''}" placeholder="輸入收到的金額"></label>`;
         } else if (ui.method) {
           h += `<label class="row" for="paid" style="font-weight:700"><input type="checkbox" id="paid" ${ui.confirmed ? 'checked' : ''}> 款項已收到（已核對 ${ui.method} 入帳）</label>`;
         }
         if (ui.method) {
           const ready = ui.method === '現金' ? (ui.received != null && ui.received >= tot.total) : ui.confirmed;
-          h += invoiceBox() + `<button type="button" class="primary" data-complete id="completeBtn" ${ready ? '' : 'disabled'}>完成收款</button>`;
+          // 找零和完成收款綁在一起固定在收款區底部：矮螢幕也一眼看到要找多少
+          const change = ui.method === '現金' ? `<div class="tot big"><span>找零</span><span class="num" id="change">${ready ? money(ui.received - tot.total) : '—'}</span></div>` : '';
+          h += invoiceBox() + `<div class="payfoot">${change}<button type="button" class="primary" data-complete id="completeBtn" ${ready ? '' : 'disabled'}>完成收款</button></div>`;
         }
       }
     }
@@ -174,6 +174,7 @@
     if (!cart.tx) { main.innerHTML = closedView(); return; }
     const t = cart.tx, draft = t.status === 'DRAFT';
     const focusId = document.activeElement && document.activeElement.id;
+    const pendingScan = document.getElementById('scan')?.value || '';   // 條碼槍連刷時，下一個條碼可能已經打到一半：重畫後放回去，才不會漏刷
     main.innerHTML = `<div class="pos">
       <section class="card">
         <div class="spread"><div><p class="eyebrow green">現場結帳</p><h1 style="margin:0">單號 <span class="num">${t.id}</span></h1></div>
@@ -190,6 +191,8 @@
     else if (focusId && ['searchBox', 'recvOther', 'invCarrier', 'invBan', 'invTitle', 'invDonate'].includes(focusId)) {
       const el = document.getElementById(focusId); if (el) { el.focus(); try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) { /* number 欄位不支援 */ } }
     } else document.getElementById('scan')?.focus();
+    if (ui.focus) { const el = document.getElementById(ui.focus); ui.focus = null; if (el && !el.disabled) { el.focus(); el.scrollIntoView({ block: 'nearest' }); } }
+    const sc = document.getElementById('scan'); if (sc && pendingScan) sc.value = pendingScan;
   }
 
   function resetPay() { ui.method = null; ui.received = null; ui.confirmed = false; }
@@ -249,8 +252,8 @@
     else if ('lock' in d) act('lock', {}, () => { resetPay(); ui.scanMsg = null; ui.newCode = null; ui.priceLine = null; });
     else if ('unlock' in d) act('unlock', {}, resetPay);
     else if ('cancel' in d) act('cancel', {}, () => { resetPay(); ui.inv = { carrier: '', buyer_ban: '', buyer_title: '', donate_code: '' }; toast('已取消，單號保留在紀錄裡'); });
-    else if (d.method) { ui.method = d.method; ui.received = null; ui.confirmed = false; render(); }
-    else if (d.recv) { ui.received = +d.recv; render(); }
+    else if (d.method) { ui.method = d.method; ui.received = null; ui.confirmed = false; ui.focus = d.method === '現金' ? 'recvOther' : 'paid'; render(); }   // 收銀流程：付款方式 → 收錢 → 完成收款
+    else if (d.recv) { ui.received = +d.recv; ui.focus = 'completeBtn'; render(); }
     else if ('complete' in d) act('complete', { method: ui.method, received: ui.received, confirmed: ui.confirmed, invoice: ui.inv }, r => {
       const res = r.result; resetPay(); ui.scanMsg = null; ui.inv = { carrier: '', buyer_ban: '', buyer_title: '', donate_code: '' };
       toast(`已完成 ${res.id}` + (res.change ? `，找零 ${money(res.change)}` : '')); POS.sound('ok');
@@ -258,16 +261,25 @@
     });
   });
 
-  let scanTimer = null;
+  let scanTimer = null, scanChain = Promise.resolve();
+  function queueScan(v) { scanChain = scanChain.then(() => scan(v)).catch(() => {}); }   // 一個一個送，連刷也照順序、不互相蓋掉
   main.addEventListener('keydown', e => {
-    if (e.target.id === 'scan' && e.key === 'Enter') { e.preventDefault(); clearTimeout(scanTimer); const v = e.target.value; e.target.value = ''; scan(v); }
+    if (e.target.id === 'scan' && e.key === 'Enter') { e.preventDefault(); clearTimeout(scanTimer); const v = e.target.value; e.target.value = ''; queueScan(v); }
     if (e.target.id === 'invCarrier' && e.key === 'Enter') e.preventDefault();
+    if (e.target.id === 'recvOther' && e.key === 'Enter') {
+      e.preventDefault();
+      if (ui.received != null && ui.received > 1000000) {   // 單已鎖定時刷到條碼，數字會跑進收錢欄
+        ui.received = null; e.target.value = ''; e.target.dispatchEvent(new Event('input', { bubbles: true }));
+        toast('收錢欄收到像條碼的數字，已清掉。要加商品請先按「取消鎖定」。', true); return;
+      }
+      if (ui.received != null && ui.received >= cart.totals.total) document.getElementById('completeBtn')?.focus();
+    }
   });
   main.addEventListener('input', e => {
     const t = e.target;
     if (t.id === 'scan') {   // 掃描槍沒送 Enter 時：停 300ms 自動送出
       clearTimeout(scanTimer);
-      if (t.value.length >= 6) scanTimer = setTimeout(() => { const v = t.value; t.value = ''; scan(v); }, 300);
+      if (t.value.length >= 6) scanTimer = setTimeout(() => { const v = t.value; t.value = ''; queueScan(v); }, 300);
     } else if (t.id === 'searchBox') {
       if (e.isComposing) return;            // 注音、倉頡選字中：等選完（compositionend）再搜尋
       ui.search = t.value; refreshSearch();
@@ -287,7 +299,7 @@
   });
   main.addEventListener('change', e => {
     const t = e.target;
-    if (t.id === 'paid') { ui.confirmed = t.checked; render(); }
+    if (t.id === 'paid') { ui.confirmed = t.checked; if (t.checked) ui.focus = 'completeBtn'; render(); }
     else if (t.dataset.setqty) { const n = parseInt(t.value, 10); act('setqty', { line_id: +t.dataset.setqty, qty: n >= 0 ? n : 1 }); }
     else if ('setpark' in t.dataset) { const n = parseInt(t.value, 10); act('parking', { hours: n >= 0 ? n : 0 }); }
   });
