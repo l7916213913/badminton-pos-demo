@@ -308,12 +308,33 @@
       <div class="row"><button type="button" data-codecheck>檢查 Sheet 程式</button></div>`;
   }
 
+  function syncLine(sync, note) {
+    return `已送出 ${sync.sent} 筆、待送 ${sync.pending} 筆${sync.unsupported ? `、<span style="color:var(--warn)">${sync.unsupported} 筆因 Apps Script 是舊版而擱著（重新部署新版 Code.gs 後按「立刻重送」）</span>` : ''}${sync.last_error && sync.pending ? `；最近錯誤：<span style="color:var(--warn)">${esc(sync.last_error)}</span>` : ''}
+        ${note ? `<b>${note}</b>` : '<button type="button" class="small" data-retry>立刻重送</button>'}`;
+  }
+
+  // 按「立刻重送」後每 2 秒更新一次數字，直到送完、卡住或 2 分鐘；只改這一行，不打斷正在填的表單
+  async function watchRetry() {
+    const line = () => document.getElementById('syncLine');
+    const start = Date.now(); let last = null, still = 0;
+    while (Date.now() - start < 120000) {
+      await new Promise(r => setTimeout(r, 2000));
+      const sync = (await api('/api/me')).sync; me.sync = sync;
+      if (!line()) return;
+      if (!sync.pending) { line().innerHTML = syncLine(sync); toast(`全部送完了（已送出 ${sync.sent} 筆）`); return; }
+      still = last === sync.pending ? still + 1 : 0; last = sync.pending;
+      if (sync.last_error && still >= 3) { line().innerHTML = syncLine(sync); toast('有一筆送不出去，看「最近錯誤」；系統 30 秒後會自動再試', true); return; }
+      line().innerHTML = syncLine(sync, `送出中…還剩 ${sync.pending} 筆`);
+    }
+    if (line()) line().innerHTML = syncLine(me.sync);
+    toast('還在慢慢送，等一下重新整理再看');
+  }
+
   function sheetSection() {
     const sync = me.sync;
     return `<section class="card stack" id="sheet"><h2>Google Sheet 即時回寫</h2>
       <p>${sync.configured ? `目前寫入：<a href="${esc(sync.sheet_url)}" target="_blank" rel="noopener">${esc(sync.sheet_url)}</a>` : '<b>還沒設定 Google Sheet</b>，交易先存在本機資料庫，設定好後會自動補送。'}</p>
-      <p class="small">已送出 ${sync.sent} 筆、待送 ${sync.pending} 筆${sync.unsupported ? `、<span style="color:var(--warn)">${sync.unsupported} 筆因 Apps Script 是舊版而擱著（重新部署新版 Code.gs 後按「立刻重送」）</span>` : ''}${sync.last_error ? `；最近錯誤：<span style="color:var(--warn)">${esc(sync.last_error)}</span>` : ''}
-        <button type="button" class="small" data-retry>立刻重送</button></p>
+      <p class="small" id="syncLine">${syncLine(sync)}</p>
       <div class="form">
         <label>Google Sheet 網址<input id="sheetUrl" placeholder="https://docs.google.com/spreadsheets/d/…"></label>
         <label>Apps Script 網址${sync.endpoint_set ? '（已設定，留空沿用）' : ''}<input id="endpoint" placeholder="https://script.google.com/macros/s/…/exec"></label>
@@ -510,7 +531,7 @@
       finally { b.disabled = false; b.textContent = `更新到 ${upd.latest}`; }
     });
     else if ('updrollback' in d) run(async () => updAction('/api/update/rollback', `確定還原成上一版 ${upd.rollback}？\n\n資料庫不會還原（新增的欄位留著不影響舊版），會重新啟動 POS。`));
-    else if ('retry' in d) run(async () => { await api('/api/sync/retry', {}); setTimeout(load, 2500); toast('已要求重送'); });
+    else if ('retry' in d) run(async () => { await api('/api/sync/retry', {}); document.getElementById('syncLine').innerHTML = syncLine(me.sync, '送出中…'); await watchRetry(); POS.header({ noDrawerPrompt: true, noTutorial: true }); });   // 最上面的「Sheet 待送」也跟著更新
     else if ('report' in d) run(async () => {
       const label = b.textContent;
       b.disabled = true; b.textContent = '建立中（約 1 分鐘）…';
