@@ -101,23 +101,27 @@ def route(method, path, staff, body, query, token):
 
     # 日結
     if key == ("GET", "/api/day"):
-        return s.day_view(c)
+        return s.day_page(c, staff)
     if key == ("POST", "/api/day/update"):
-        s.update_day(c, staff, body); sheet_sync.kick(); return s.day_view(c)
+        s.update_day(c, staff, body); sheet_sync.kick(); return s.day_page(c, staff)
     if key == ("POST", "/api/day/expense"):
-        s.add_expense(c, staff, body.get("category"), _int(body.get("amount")), body.get("note"), body.get("method")); sheet_sync.kick(); return s.day_view(c)
+        s.add_expense(c, staff, body.get("category"), _int(body.get("amount")), body.get("note"), body.get("method")); sheet_sync.kick(); return s.day_page(c, staff)
     if key == ("POST", "/api/day/expense/update"):
         s.update_expense(c, staff, _int(body.get("id")), body.get("category"), _int(body.get("amount")), body.get("note"), body.get("method"))
-        sheet_sync.kick(); return s.day_view(c)
+        sheet_sync.kick(); return s.day_page(c, staff)
     if key == ("POST", "/api/day/expense/delete"):
-        s.delete_expense(c, staff, _int(body.get("id"))); sheet_sync.kick(); return s.day_view(c)
+        s.delete_expense(c, staff, _int(body.get("id"))); sheet_sync.kick(); return s.day_page(c, staff)
+    if key == ("POST", "/api/day/handover"):
+        s.handover(c, staff, body.get("denoms"), body.get("left"), body.get("note"), body.get("confirmed")); sheet_sync.kick(); return s.day_page(c, staff)
+    if key == ("POST", "/api/day/handover/cancel"):
+        s.cancel_handover(c, staff); sheet_sync.kick(); return s.day_page(c, staff)
     if key == ("POST", "/api/day/close"):
         s.close_day(c, staff); sheet_sync.kick()
-        view = s.day_view(c)
+        view = s.day_page(c, staff)
         view["backup"] = backup.run(c, "日結")
         return view
     if key == ("POST", "/api/day/reopen"):
-        s.reopen_day(c, staff, body.get("reason")); sheet_sync.kick(); return s.day_view(c)
+        s.reopen_day(c, staff, body.get("reason")); sheet_sync.kick(); return s.day_page(c, staff)
 
     # 問題回報
     if key == ("GET", "/api/feedback"):
@@ -181,7 +185,9 @@ def route(method, path, staff, body, query, token):
     if key == ("POST", "/api/settings/clock"):
         s.require(c, staff, "MANAGE_SETTINGS")
         value = body.get("value") or ""
-        if value:
+        if value:   # 開模擬時間只給開發者；改回實際時間，能管設定的人都可以
+            if staff["role"] != "開發者":
+                raise PosError("只有開發者可以設定模擬時間", 403)
             try:
                 datetime.strptime(value, "%Y-%m-%dT%H:%M")
             except ValueError:

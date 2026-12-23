@@ -259,7 +259,11 @@
         <button type="button" class="primary" data-savebiz>儲存</button></div>
       <p class="small muted" style="margin-top:8px">營業日以「開帳到日結」為一輪：過了午夜仍算開帳那天。營業日到了隔天換日時間還沒日結，系統會擋下結帳並提醒先日結。換人顧櫃台只要登出、登入。</p>
       ${me.clock_override ? `<p class="notice gold" style="margin-top:8px">目前用的是模擬時間 ${esc(me.clock_override)}，正式營業要用實際時間。
-        <button type="button" class="small" data-clockoff>改回實際時間</button></p>` : ''}</section>`;
+        <button type="button" class="small" data-clockoff>改回實際時間</button></p>` : ''}</section>
+      ${me.staff.role === '開發者' ? `<section class="card" id="clock"><h2>模擬時間（測試用，只有開發者看得到）</h2>
+        <div class="row"><input id="clockAt" type="datetime-local" value="${esc(me.clock_override)}" aria-label="模擬時間">
+          <button type="button" class="primary" data-clock>套用</button></div>
+        <p class="small muted" style="margin-top:8px">整套 POS 會當作是這個時間，開帳的營業日也跟著它。測完記得改回實際時間；測試的帳一樣會送到這台設定的 Google Sheet。</p></section>` : ''}`;
   }
 
   function soundSection() {
@@ -522,6 +526,7 @@
     else if ('savevol' in d) run(async () => { settings = await api('/api/settings', { scan_volume: int('vol') }); me = await POS.header({ noDrawerPrompt: true, noTutorial: true }); render(); toast('已儲存音量'); });
     else if ('savebk' in d) run(async () => { settings = await api('/api/settings', { backup_keep_days: int('keepDays'), backup_dir: val('bkDir') }); render(); toast('已儲存備份設定'); });
     else if ('backupnow' in d) run(async () => { const r = await api('/api/backup', {}); settings = await api('/api/settings'); render(); toast(r.backup.error || '已備份', !!r.backup.error); });
+    else if ('clock' in d) run(async () => { await api('/api/settings/clock', { value: document.getElementById('clockAt').value }); await load(); toast('已套用模擬時間'); });
     else if ('clockoff' in d) run(async () => { await api('/api/settings/clock', { value: '' }); await load(); toast('已改回實際時間'); });
     else if ('updcheck' in d) run(async () => { b.disabled = true; b.textContent = '檢查中…'; try { upd = await api('/api/update/check', {}); toast(upd.error || (upd.available ? `有新版本 ${upd.latest}` : '已經是最新版'), !!upd.error); } finally { render(); } });
     else if ('updsave' in d) run(async () => { upd = await api('/api/update/config', { repo: val('updRepo'), token: val('updToken') }); upd = await api('/api/update/check', {}); render(); toast(upd.error || '已儲存，連線正常', !!upd.error); });

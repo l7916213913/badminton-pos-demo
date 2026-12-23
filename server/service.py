@@ -471,6 +471,9 @@ def correct_open(conn, staff, target, denoms, note="", confirmed=False):
         conn.execute("update cash_counts set target = ?, counted = ?, denoms_json = ?, note = ? where id = ?",
                      (target, counted, json.dumps(denoms), (note or "").strip()[:200], before["id"]))
         conn.execute("update business_days set float = ? where business_date = ?", (counted, date))
+        # 班結後才改開帳：差的是早班的起點，早班應有現金跟著調整
+        conn.execute("update cash_counts set expected = expected + ? where business_date = ? and kind = 'HANDOVER' and left_json is not null",
+                     (counted - before["counted"], date))
         log(conn, staff, "開帳結班", f"修改開帳：清點 {before['counted']} → {counted} 元，目標 {before['target']} → {target} 元")
 
 
@@ -1278,11 +1281,106 @@ def day_view(conn, date=None):
     day = _day_dict(conn, date)
     expenses = [dict(r) for r in conn.execute("select * from expenses where business_date = ? order by id", (date,))]
     done = [transaction_payload(conn, r["id"]) for r in conn.execute("select id from transactions where business_date = ? and status = 'DONE'", (date,))]
-    summary = pricing.day_summary(done, day, sum(e["amount"] for e in expenses),
+    ho = _handover(conn, date)
+    drawer = sum(int(d) * q for d, q in day["denoms"].items())
+    # 早班收走的錢加回全天實點；晚班還沒點鈔前先不加，免得出現假的差額
+    counted_denoms = day["denoms"]
+    if ho and (drawer or day["closed_at"]):
+        counted_denoms = {d: q + ho["taken_denoms"][d] for d, q in day["denoms"].items()}
+    summary = pricing.day_summary(done, dict(day, denoms=counted_denoms), sum(e["amount"] for e in expenses),
                                   sum(e["amount"] for e in expenses if (e.get("method") or "現金") == "現金"))
+    if ho:
+        late = ho["left"] + summary["expected"] - ho["expected"]
+        ho["late"] = {"expected": late, "counted": drawer, "diff": drawer - late, "ready": bool(drawer or day["closed_at"])}
     last = conn.execute("select max(coalesce(done_at, created_at)) from transactions where business_date = ?", (date,)).fetchone()[0]
     return {"day": day, "expenses": expenses, "summary": summary, "state": day_state(conn),
+            "two_shifts": is_two_shift_day(date), "handover": ho, "counted_denoms": counted_denoms, "float_target": HANDOVER_FLOAT,
             "range": {"from": day["opened_at"], "to": day["closed_at"] or last}}
+
+
+def day_page(conn, staff):
+    """日結頁用的資料。早班收走多少，只給做班結的人和有更正權限的人看；晚班只看自己抽屜的應有、實點、差額。"""
+    v = day_view(conn)
+    v.pop("counted_denoms")
+    ho = v["handover"]
+    if ho and ho["by"] != staff["name"] and not can(conn, staff, "CORRECT_CASH"):
+        v["handover"] = {"by": ho["by"], "at": ho["at"], "left": ho["left"], "late": ho["late"], "hidden": True}
+        s = v["summary"]
+        s.update({k: ho["late"][k] for k in ("expected", "counted", "diff")})
+        del s["cash_in"], s["cash_tx"]
+    return v
+
+
+# ---------- 六日班結（docs/PLAN-班結.md）：早班點鈔、收走營業額、留零用金給晚班；不鎖帳 ----------
+def is_two_shift_day(date):
+    return datetime.strptime(date, "%Y-%m-%d").weekday() >= 5
+
+
+HANDOVER_FLOAT = 5000   # 班結固定留給晚班的零用金，不跟當天開帳金額變（使用者 2026-12-23）
+
+
+def _handover(conn, date):
+    row = conn.execute("""select * from cash_counts where business_date = ? and kind = 'HANDOVER' and left_json is not null
+        order by id desc limit 1""", (date,)).fetchone()
+    if not row:
+        return None
+    denoms, left = json.loads(row["denoms_json"]), json.loads(row["left_json"])
+    left_total = sum(int(d) * q for d, q in left.items())
+    return {"by": row["staff_name"], "at": row["created_at"], "note": row["note"], "target": row["target"],
+            "expected": row["expected"], "counted": row["counted"], "diff": row["counted"] - row["expected"],
+            "left": left_total, "taken": row["counted"] - left_total, "left_denoms": left,
+            "taken_denoms": {d: q - left[d] for d, q in denoms.items()}}
+
+
+def handover(conn, staff, denoms, left, note="", confirmed=False):
+    require(conn, staff, "CLOSE_DAY")
+    if confirmed is not True:
+        raise PosError("請勾選「我已人工清點上述面額與數量」")
+    denoms, counted = _parse_denoms(denoms)
+    left, left_total = _parse_denoms(left)
+    if any(left[d] > denoms[d] for d in denoms):
+        raise PosError("留給晚班的張數不能比點到的多")
+    note = (note or "").strip()[:200]
+    with tx(conn):
+        date = _assert_day_editable(conn)["business_date"]
+        if not is_two_shift_day(date):
+            raise PosError("只有六日有兩班，平日直接日結就好", 409)
+        if _handover(conn, date):
+            raise PosError("今天已經做過班結；點錯的話請先取消再重做", 409)
+        view = day_view(conn, date)
+        if sum(int(d) * q for d, q in view["day"]["denoms"].items()):
+            raise PosError("日結點鈔已經有數字，請先歸零再做班結", 409)
+        expected, target = view["summary"]["expected"], view["float_target"]
+        if left_total < min(target, counted):
+            raise PosError(f"留給晚班的錢不能少於零用金 {target} 元；抽屜不足就全部留下", 400)
+        conn.execute("""insert into cash_counts (business_date, kind, shift_no, version, staff_name, target, counted, denoms_json, left_json, expected, note, created_at)
+            values (?, 'HANDOVER', 1, 0, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                     (date, staff["name"], target, counted, json.dumps(denoms), json.dumps(left), expected, note, stamp(conn)))
+        log(conn, staff, "開帳結班", f"班結（早班）：應有現金 {expected}、實點 {counted}、差額 {counted - expected}；收走 {counted - left_total}、留 {left_total}"
+            + (f"（{note}）" if note else ""))
+        enqueue_live_day(conn, date)
+
+
+def cancel_handover(conn, staff):
+    """點錯重做：做班結的人自己，或有更正權限的人。"""
+    require(conn, staff, "CLOSE_DAY")
+    with tx(conn):
+        date = _assert_day_editable(conn)["business_date"]
+        ho = _handover(conn, date)
+        if not ho:
+            raise PosError("今天還沒做班結", 409)
+        if ho["by"] != staff["name"] and not can(conn, staff, "CORRECT_CASH"):
+            raise PosError("只能取消自己做的班結；別人做的要由有更正權限的人取消", 403, code="NO_PERMISSION")
+        conn.execute("delete from cash_counts where business_date = ? and kind = 'HANDOVER' and left_json is not null", (date,))
+        log(conn, staff, "開帳結班", f"取消班結：原為 {ho['by']} {ho['at']} 實點 {ho['counted']}、差額 {ho['diff']}、收走 {ho['taken']}、留 {ho['left']}")
+        enqueue_live_day(conn, date)
+
+
+def _handover_note(ho):
+    if not ho:
+        return ""
+    text = f"早班收走 {ho['taken']}（{ho['by']}）、早班差額 {ho['diff']}"
+    return text + (f"、晚班差額 {ho['late']['diff']}" if ho["late"]["ready"] else "")
 
 
 DAY_FIELDS = {"claw", "other", "bank", "other_note", "note", "machine_taken_by"}
@@ -1530,9 +1628,10 @@ def enqueue_day(conn, date):
     v = day_view(conn, date)
     d = v["day"]
     _enqueue(conn, "day", date, {
-        "business_date": date, "closed": bool(d["closed_at"]), "note": d["note"], "summary": v["summary"],
+        "business_date": date, "closed": bool(d["closed_at"]), "summary": v["summary"],
+        "note": "；".join(x for x in (d["note"], _handover_note(v["handover"])) if x),
         # 報表範本要的原始數字：零用金、投幣機次數、面額張數、支出明細、品項彙總
-        "day": {"float": d["float"], "other_note": d["other_note"], "coin": d["coin"], "denoms": d["denoms"]},
+        "day": {"float": d["float"], "other_note": d["other_note"], "coin": d["coin"], "denoms": v["counted_denoms"]},
         "expenses": [{"category": e["category"], "amount": e["amount"], "note": e["note"] or "", "staff_name": e["staff_name"],
                       "method": e.get("method") or "現金"} for e in v["expenses"]],
         "items": day_items(conn, date), "partners": day_partners(conn, date)})

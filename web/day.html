@@ -41,6 +41,7 @@
         ${closed ? `　<b style="color:var(--warn)">已日結（${esc(d.closed_by)} ${time(d.closed_at)}）</b>` : '　尚未日結'}</p></div></div>
     ${!can('CLOSE_DAY') ? '<p class="notice banner">你的帳號可以記支出，但不能填日結和鎖定。</p>' : ''}
     <div class="cols">
+      ${v.two_shifts ? '<section class="card span2" id="hoBox"></section>' : ''}
       <section class="card stack"><h2>開店零用金</h2>
         <p>開帳清點 <b class="num">${money(d.float)}</b>　<a href="/cash.html">查看開帳 →</a></p>
         <h2>支出</h2>
@@ -74,7 +75,7 @@
         </div><p class="small muted" style="margin-top:8px">存銀行是把抽屜現金搬去銀行，不是支出。</p>
       </section>
       <section class="card"><h2>日結點鈔</h2>
-        <p class="small muted">整天只在這裡點一次鈔。</p>
+        <p class="small muted">${v.handover ? "只點現在抽屜裡的錢，早班的部分系統會自動處理。" : v.two_shifts ? '還沒班結。換班時請先做上面的「班結」，這裡留給晚班日結時再點。' : '整天只在這裡點一次鈔。'}</p>
         <div id="denoms"></div>
       </section>
       <section class="card span2"><h2>收款摘要</h2><div id="sum"></div></section>
@@ -95,12 +96,77 @@
     renderSum();
   }
 
+  const diffText = n => `<b class="num" style="color:${n === 0 ? 'var(--ok)' : 'var(--warn)'}">${money(n)}</b>`;
+  function renderHandover() {   // 六日班結（docs/PLAN-班結.md）
+    const box = document.getElementById('hoBox'); if (!box) return;
+    const h = v.handover, closed = !!v.day.closed_at;
+    if (!h) {
+      box.innerHTML = `<h2>班結（六日換班）</h2><p>${closed ? '這天沒有做班結，整天當一班算。' : `早班換晚班時點一次鈔：收走營業額，留零用金 ${money(v.float_target)} 給晚班。做完可以繼續收款，不會鎖帳。`}</p>
+        ${closed ? '' : `<button type="button" class="primary" data-ho ${can('CLOSE_DAY') ? '' : 'disabled'}>早班班結</button>`}`;
+      return;
+    }
+    const l = h.late, fix = !closed && can('CLOSE_DAY') && (h.by === me.staff.name || can('CORRECT_CASH'));
+    box.innerHTML = `<h2>班結（六日換班）</h2>
+      <div class="tablewrap" tabindex="0" role="region" aria-label="兩班現金"><table><thead><tr><th>班別</th><th class="r">應有現金</th><th class="r">實點現金</th><th class="r">差額</th></tr></thead><tbody>
+        ${h.hidden ? '' : `<tr><td>早班（${esc(h.by)} ${time(h.at)} 班結）</td><td class="r num">${money(h.expected)}</td><td class="r num">${money(h.counted)}</td><td class="r">${diffText(h.diff)}</td></tr>`}
+        <tr><td>晚班</td><td class="r num">${money(l.expected)}</td><td class="r num">${l.ready ? money(l.counted) : '還沒點鈔'}</td><td class="r">${l.ready ? diffText(l.diff) : '—'}</td></tr></tbody></table></div>
+      <p style="margin-top:8px">${h.hidden ? `早班已由 ${esc(h.by)} 在 ${time(h.at)} 班結，` : `早班收走 <b class="num">${money(h.taken)}</b>（不算存銀行），`}留 <b class="num">${money(h.left)}</b> 給晚班。${h.note ? `<span class="muted">備註：${esc(h.note)}</span>` : ''}</p>
+      ${fix ? '<button type="button" class="small" data-hocancel>取消班結重做</button>' : ''}`;
+  }
+
+  function handoverDialog() {
+    const target = v.float_target, expected = v.summary.expected;
+    const m = POS.modal(`<h2>早班班結</h2>
+      <p class="small muted">支出、存銀行、手填的活動收入請先記好。這次班結只處理抽屜現金，投幣機和娃娃機留到日結再填。</p>
+      <h3>1. 抽屜裡全部的錢</h3><div id="hoAll"></div>
+      <p>應有 <b class="num">${money(expected)}</b>　實點 <b class="num" id="hoCount"></b>　差額 <span id="hoDiff"></span></p>
+      <h3>2. 留給晚班的零用金（目標 ${money(target)}）</h3><p class="small muted">系統先幫你配好，實際留的面額不同就改掉。</p><div id="hoLeft"></div>
+      <p>留下 <b class="num" id="hoLeftSum"></b>　早班收走 <b class="num" id="hoTaken"></b></p>
+      <p class="small" id="hoWarn" style="color:var(--warn)" role="status"></p>
+      <p><label>備註 <input id="hoNote" size="24" placeholder="差額原因、錢交給誰"></label></p>
+      <p><label><input type="checkbox" id="hoOk"> 我已人工清點上述面額與數量</label></p>
+      <div class="actions"><button type="button" data-x>先不要</button><button type="button" class="primary" data-go>完成班結</button></div>`, { wide: true, sticky: true });
+    const q = id => m.el.querySelector('#' + id);
+    let touched = false, left = null, all = null;
+    const suggest = cur => {   // 從大鈔開始收走，直到剩下目標零用金
+      const r = Object.assign({}, cur); let sum = all.total();
+      [...POS.DENOMS].sort((a, b) => b - a).forEach(d => { while (r[d] > 0 && sum - d >= target) { r[d]--; sum -= d; } });
+      return r;
+    };
+    const makeLeft = values => {   // denomEditor 會綁事件在容器上，重畫要換新的容器
+      const old = q('hoLeft'), box = document.createElement('div'); box.id = 'hoLeft'; old.replaceWith(box);
+      ['input', 'click'].forEach(t => box.addEventListener(t, e => { if (t === 'input' || e.target.closest('button')) touched = true; }));
+      left = POS.denomEditor(box, values, refresh);
+    };
+    function refresh() {
+      if (!all || !left) return;
+      const c = all.total(), l = left.total(), a = all.get(), b = left.get();
+      q('hoCount').textContent = money(c); q('hoDiff').innerHTML = diffText(c - expected);
+      q('hoLeftSum').textContent = money(l); q('hoTaken').textContent = money(c - l);
+      const over = POS.DENOMS.some(d => b[d] > a[d]), low = l < Math.min(target, c);
+      q('hoWarn').textContent = over ? '留給晚班的張數比點到的多。' : low ? `留給晚班的錢不能少於 ${money(target)}。` : c && c < target ? '抽屜不足零用金，全部留給晚班。' : l > target ? '沒有剛好的零錢，會多留一點給晚班。' : '';
+      m.el.querySelector('[data-go]').disabled = over || low || !c;
+    }
+    all = POS.denomEditor(q('hoAll'), {}, () => { if (!all) return; if (touched) refresh(); else makeLeft(suggest(all.get())); refresh(); });
+    makeLeft({}); refresh(); setTimeout(() => { const i = q('hoAll').querySelector('input'); i.focus(); i.select(); m.el.querySelector('.dialog').scrollTop = 0; }, 0);   // 從第一格面額開始，不要捲到底
+    m.el.addEventListener('click', e => {
+      const b = e.target.closest('button'); if (!b || b.disabled) return;
+      if ('x' in b.dataset) m.close();
+      else if ('go' in b.dataset) run(async () => {
+        v = await api('/api/day/handover', { denoms: all.get(), left: left.get(), note: q('hoNote').value, confirmed: q('hoOk').checked });
+        m.close(); render(); toast(`班結完成：收走 ${money(v.handover.taken)}，留 ${money(v.handover.left)}`);
+      });
+    });
+  }
+
   function renderSum() {
     const s = v.summary, d = v.day, ok = s.reconcile === s.actual;
+    renderHandover();
     const ct = document.getElementById('coinTotal'); if (ct) ct.textContent = money(s.coin);
+    const h = v.handover, hidden = !!(h && h.hidden);   // 晚班：抽屜只看自己這一班
     document.getElementById('sum').innerHTML = `<div class="kv">
-      <span>開店零用金（開帳清點）</span><span class="v">${money(d.float)}</span>
-      <span>今日現金收款（進抽屜，含手填活動收入、停車代收）</span><span class="v">${money(s.cash_in)}</span>
+      ${hidden ? '' : `<span>開店零用金（開帳清點）</span><span class="v">${money(d.float)}</span>
+      <span>今日現金收款（進抽屜，含手填活動收入、停車代收）</span><span class="v">${money(s.cash_in)}</span>`}
       <span>今日非現金收款（轉帳、TWQR、LINE Pay）</span><span class="v">${money(s.noncash_tx)}</span>
       <span class="em">實際收款（現金＋非現金，照館方表）</span><span class="v em">${money(s.actual)}</span>
       <span>其中停車費代收（月底繳停車場）</span><span class="v">${money(s.parking)}</span>
@@ -108,13 +174,15 @@
       <span>投幣機＋娃娃機（不進抽屜、不算實際收款${d.machine_taken_by ? '，' + esc(d.machine_taken_by) + ' 收走' : ''}）</span><span class="v">${money(s.machine)}</span>
       <span>存銀行</span><span class="v">${money(-s.bank)}</span>
       <span>現金支出${s.cash_expenses !== s.expenses ? `（另有非現金支出 ${money(s.expenses - s.cash_expenses)}）` : ''}</span><span class="v">${money(-s.cash_expenses)}</span>
-      <span class="em">應有現金</span><span class="v em">${money(s.expected)}</span>
-      <span>實點現金</span><span class="v">${money(s.counted)}</span>
-      <span class="em">現金差額</span><span class="v em" style="color:${s.diff === 0 ? 'var(--ok)' : 'var(--warn)'}">${money(s.diff)}</span></div>
+      ${hidden ? `<span>早班留下的零用金</span><span class="v">${money(h.left)}</span>
+      <span>晚班現金進出（收款 − 現金支出 − 存銀行）</span><span class="v">${money(s.expected - h.left)}</span>` : ''}
+      <span class="em">應有現金${hidden ? '（晚班）' : ''}</span><span class="v em">${money(s.expected)}</span>
+      <span>實點現金${!h ? '' : !h.late.ready ? '（晚班還沒點鈔）' : hidden ? '（晚班）' : `（晚班抽屜 ${money(h.late.counted)} ＋ 早班收走 ${money(h.taken)}）`}</span><span class="v">${money(s.counted)}</span>
+      <span class="em">現金差額${hidden ? '（晚班）' : ''}</span><span class="v em" style="color:${s.diff === 0 ? 'var(--ok)' : 'var(--warn)'}">${money(s.diff)}</span></div>
       <p class="small" style="margin:10px 0 0;color:${ok ? 'var(--ok)' : 'var(--warn)'}">對帳檢查：使用營收 ${money(s.usage)} − 方案使用 ${money(s.plan_use)} − 投幣機娃娃機 ${money(s.machine)} ＋ 方案預收 ${money(s.plan)} ＋ 代收 ${money(s.agency)} ＋ 應付教練 ${money(s.stringer)} ＋ 停車代收 ${money(s.parking)} ＝ ${money(s.reconcile)}，${ok ? '等於' : '不等於'}實際收款 ${money(s.actual)}${ok ? ' ✓' : '，請檢查'}</p>`;
     const cols = [['場租一般', s.court_general], ['方案使用', s.plan_use], ['投幣機', s.coin], ['飲料食品', s.drink], ['商品', s.goods], ['活動其他（含暢打）', s.other_total], ['娃娃機', s.claw],
       ['議價折抵', -s.manual], ['改價折讓', -s.override_discount], ['組合折扣', -(s.bundle || 0)], ['使用營收', s.usage], ['方案預收', s.plan], ['代收', s.agency],
-      ['停車代收', s.parking], ['應付教練', s.stringer], ['支出', s.expenses], ['實際收款', s.actual], ['存銀行', s.bank], ['現金差額', s.diff]];
+      ['停車代收', s.parking], ['應付教練', s.stringer], ['支出', s.expenses], ['實際收款', s.actual], ['存銀行', s.bank], [hidden ? '現金差額（晚班）' : '現金差額', s.diff]];
     document.getElementById('rowTable').innerHTML = `<table><thead><tr>${cols.map(c => `<th class="r">${c[0]}</th>`).join('')}</tr></thead><tbody><tr>${cols.map(c => `<td class="r num">${money(c[1])}</td>`).join('')}</tr></tbody></table>`;
   }
 
@@ -147,7 +215,12 @@
       const e = v.expenses.find(x => x.id === +d.expdel); if (!e) return;
       if (!confirm(`刪除這筆支出？\n\n${e.category} ${money(e.amount)}（${e.method || '現金'}）${e.note ? '：' + e.note : ''}\n\n會記在操作紀錄。`)) return;
       v = await api('/api/day/expense/delete', { id: e.id }); if (expEdit === e.id) expEdit = null; render(); toast('已刪除支出'); });
+    else if ('ho' in d) run(async () => { v = await api('/api/day'); render(); if (!v.handover && !v.day.closed_at) handoverDialog(); });
+    else if ('hocancel' in d) run(async () => {
+      if (!confirm('取消這次班結？早班的點鈔會清掉，要重新點一次。會記在操作紀錄。')) return;
+      v = await api('/api/day/handover/cancel', {}); render(); toast('已取消班結'); });
     else if ('close' in d) run(async () => {
+      if (v.two_shifts && !v.handover && !confirm('今天是六日，還沒做班結。\n\n直接日結的話，整天會當一班算，分不出差額是哪一班的。要繼續嗎？')) return;
       if (!confirm(`確定要日結 ${v.day.business_date}？鎖定後就不能再收款，要改得由有權限的人更正解鎖。`)) return;
       v = await api('/api/day/close', {}); me = await POS.header({ noTutorial: true }); render();
       const bk = v.backup; toast(bk && bk.error ? `已日結；${bk.error}` : '已日結鎖定，資料庫已備份', !!(bk && bk.error));

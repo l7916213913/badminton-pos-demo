@@ -484,6 +484,115 @@ class CheckoutFlowTest(FlowBase):
             service.create_staff(self.c, {"id": 9, "name": "店長甲", "role": "店長"}, "x", "老闆", "1234")
 
 
+class HandoverTest(FlowBase):
+    """六日班結（docs/PLAN-班結.md）：早班收走營業額、留零用金；兩班差額加起來等於全天差額。"""
+    def day(self):
+        return service.day_view(self.c)
+
+    def saturday(self):
+        self.clock("2026-11-28T09:00")
+        self.open()
+
+    def drawer(self, amount):
+        return {"1000": amount // 1000, "10": amount % 1000 // 10, "1": amount % 10}
+
+    def payload(self):
+        return json.loads(self.c.execute("select payload from outbox where kind = 'day' and key = '2026-11-28'").fetchone()[0])
+
+    def test_two_shifts_add_up_to_the_whole_day(self):
+        self.saturday()
+        first = self.sell(self.pt, "20000010")["id"]
+        cash = service.transaction_payload(self.c, first)["total"]
+        self.sell(self.pt, "20000010", method="轉帳")                          # 非現金不進抽屜
+        service.add_expense(self.c, self.pt, "耗材", 100, "", "現金")
+        early = self.day()["summary"]["expected"]
+        self.assertEqual(early, 5000 + cash - 100)
+        count = {"1000": 5, "500": 1, "100": 4, "10": 2}                        # 5920
+        service.handover(self.c, self.pt, count, {"1000": 5}, "錢放保險箱", True)
+        v = self.day()
+        h = v["handover"]
+        self.assertEqual((h["expected"], h["diff"], h["left"], h["taken"]), (early, 5920 - early, 5000, 920))
+        self.assertEqual((h["late"]["expected"], h["late"]["ready"], v["summary"]["counted"]), (5000, False, 0))   # 晚班沒點鈔前不加
+        self.assertEqual(v["summary"]["bank"], 0)                               # 收走的錢不算存銀行
+        self.sell(self.clerk, "20000010")                                       # 不鎖帳，晚班繼續收
+        service.void(self.c, self.boss, first, "刷錯")                          # 作廢早班的單：退的現金算晚班
+        service.add_expense(self.c, self.clerk, "耗材", 30, "", "現金")
+        late = self.day()["handover"]["late"]["expected"]
+        self.assertEqual(late, 5000 - 30)
+        service.update_day(self.c, self.clerk, {"denoms": self.drawer(late - 3)})   # 晚班少 3
+        service.close_day(self.c, self.clerk)
+        v = self.day()
+        h, s = v["handover"], v["summary"]
+        self.assertEqual((h["late"]["diff"], s["diff"]), (-3, h["diff"] - 3))
+        self.assertEqual(s["counted"], late - 3 + 920)
+        p = self.payload()                                                      # Sheet：面額加總＝實點，備註有兩班差額
+        self.assertEqual(sum(int(d) * q for d, q in p["day"]["denoms"].items()), s["counted"])
+        self.assertIn(f"早班收走 920（小明）、早班差額 {h['diff']}、晚班差額 -3", p["note"])
+
+    def test_late_shift_cannot_see_what_early_shift_took(self):
+        self.saturday()
+        self.sell(self.pt, "20000010")
+        service.handover(self.c, self.pt, {"1000": 5, "500": 1, "100": 4}, {"1000": 5}, "給老闆", True)
+        service.update_day(self.c, self.clerk, {"denoms": {"1000": 5}})
+        for staff in (self.pt, self.boss):                                      # 做班結的人、有更正權限的人看得到
+            self.assertEqual(service.day_page(self.c, staff)["handover"]["taken"], 900)
+        v = service.day_page(self.c, self.clerk)
+        self.assertEqual(set(v["handover"]), {"by", "at", "left", "late", "hidden"})
+        self.assertEqual((v["summary"]["expected"], v["summary"]["counted"], v["summary"]["diff"]), (5000, 5000, 0))   # 只看晚班抽屜
+        self.assertFalse({"cash_in", "cash_tx"} & set(v["summary"]))
+        self.assertNotIn("counted_denoms", v)
+        self.assertEqual(self.payload()["summary"]["counted"], 5900)            # Sheet 照送全天
+
+    def test_weekday_not_allowed_and_forgotten_handover_still_closes(self):
+        self.open()                                                             # 週二
+        self.assertFalse(self.day()["two_shifts"])
+        with self.assertRaises(PosError):
+            service.handover(self.c, self.pt, FIVE_THOUSAND, FIVE_THOUSAND, "", True)
+        service.update_day(self.c, self.pt, {"denoms": FIVE_THOUSAND})
+        service.close_day(self.c, self.pt)
+        self.saturday()
+        service.update_day(self.c, self.pt, {"denoms": FIVE_THOUSAND})
+        service.close_day(self.c, self.pt)                                      # 忘記班結：照樣能日結
+        self.assertEqual((self.day()["handover"], self.day()["summary"]["diff"]), (None, 0))
+        with self.assertRaises(PosError):
+            service.handover(self.c, self.pt, FIVE_THOUSAND, FIVE_THOUSAND, "", True)
+
+    def test_always_leaves_5000_whatever_the_opening_float(self):
+        self.clock("2026-11-28T09:00")
+        self.open(denoms={"1000": 3}, target=3000)
+        self.assertEqual(self.day()["float_target"], 5000)
+        with self.assertRaises(PosError):
+            service.handover(self.c, self.pt, {"1000": 6}, {"1000": 3}, "", True)
+        service.handover(self.c, self.pt, {"1000": 6}, {"1000": 5}, "", True)
+        self.assertEqual(self.day()["handover"]["taken"], 1000)
+
+    def test_after_midnight_is_still_saturday(self):
+        self.saturday()
+        self.clock("2026-11-29T00:10")
+        service.handover(self.c, self.pt, FIVE_THOUSAND, FIVE_THOUSAND, "", True)
+        self.assertEqual(self.day()["day"]["business_date"], "2026-11-28")
+
+    def test_validation_short_drawer_and_cancel(self):
+        self.saturday()
+        for denoms, left, ok in ((FIVE_THOUSAND, FIVE_THOUSAND, False), (FIVE_THOUSAND, {"1000": 4}, True), (FIVE_THOUSAND, {"500": 10}, True)):
+            with self.assertRaises(PosError):
+                service.handover(self.c, self.pt, denoms, left, "", ok)        # 沒勾確認、少留、留的比點到的多
+        service.handover(self.c, self.pt, {"1000": 4}, {"1000": 4}, "", True)   # 抽屜不足零用金：全部留下
+        h = self.day()["handover"]
+        self.assertEqual((h["taken"], h["diff"], h["late"]["expected"]), (0, -1000, 4000))
+        with self.assertRaises(PosError):
+            service.handover(self.c, self.pt, FIVE_THOUSAND, FIVE_THOUSAND, "", True)   # 一天一次
+        with self.assertRaises(PosError):
+            service.cancel_handover(self.c, self.clerk)                         # 別人做的，沒有更正權限不能取消
+        service.cancel_handover(self.c, self.pt)
+        self.assertIsNone(self.day()["handover"])
+        self.assertTrue(self.c.execute("select 1 from op_log where text like '取消班結%'").fetchone())
+        service.handover(self.c, self.pt, FIVE_THOUSAND, FIVE_THOUSAND, "", True)
+        service.correct_open(self.c, self.boss, 5000, {"1000": 5, "100": 1}, "", True)   # 事後改開帳：差的算早班
+        h = self.day()["handover"]
+        self.assertEqual((h["expected"], h["diff"], h["late"]["expected"]), (5100, -100, 5000))
+
+
 class UpgradeTest(FlowBase):
     def test_old_database_upgrades_without_losing_data(self):
         path = os.path.join(self.tmp, "old.sqlite")
