@@ -272,6 +272,7 @@ window.POS = (function () {
     const notes = [];
     if (day.overdue) notes.push(`<p class="notice bad banner"><b>營業日 ${day.business_date} 還沒日結，已經過了換日時間 ${day.cutoff}。</b>請先到 <a href="/day.html">日結</a> 點鈔並鎖定，再開新的一天。</p>`);
     else if (!day.opened && !day.closed && page !== 'cash.html' && page !== 'settings.html') notes.push(`<p class="notice gold banner"><b>今天還沒開帳。</b>請先到 <a href="/cash.html">開帳</a> 清點備用金，完成後才能結帳。</p>`);
+    else if (day.late_open_needed && page !== 'cash.html' && page !== 'settings.html') notes.push(`<p class="notice gold banner"><b>早班已交班，晚班還沒開帳。</b>請先到 <a href="/cash.html">開帳</a> 點錢箱的錢，完成後才能結帳。</p>`);
     banner.innerHTML = notes.join('');
     let seen = true;
     try { seen = !!localStorage.getItem(TUTORIAL_KEY); } catch (e) { seen = true; }

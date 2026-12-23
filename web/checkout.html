@@ -36,6 +36,8 @@
     if (d.overdue) return `<section class="card"><h1>營業日 ${d.business_date} 還沒日結</h1><p>已經過了換日時間 ${d.cutoff}，要先把這個營業日日結，才能開新的一天、繼續結帳。</p>
       <p><a href="/day.html">前往日結 →</a></p></section>`;
     if (d.closed) return `<section class="card"><h1>營業日 ${d.business_date} 已日結</h1><p>不能再收款。要改請到 <a href="/day.html">日結</a> 由有權限的人更正解鎖；過了換日時間 ${d.cutoff} 就可以開新的一天。</p></section>`;
+    if (d.late_open_needed) return `<section class="card"><h1>早班已交班，晚班還沒開帳</h1><p>晚班先點錢箱的錢（正常是 5,000 元），完成開帳才能結帳。</p>
+      <p><a href="/cash.html">前往晚班開帳 →</a></p></section>`;
     return `<section class="card"><div class="steps" aria-hidden="true"><span class="on"></span><span></span></div>
       <p class="eyebrow">步驟 1／2 · 每日營業前</p><h1>今天還沒開帳</h1><p>先清點抽屜備用金完成開帳，才能結帳。</p>
       <p><a href="/cash.html">前往開帳 →</a></p></section>`;

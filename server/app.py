@@ -67,6 +67,9 @@ def route(method, path, staff, body, query, token):
     if key == ("POST", "/api/cash/correct"):
         s.correct_open(c, staff, _int(body.get("target")), body.get("denoms"), body.get("note"), body.get("confirmed")); return s.cash_view(c, staff)
 
+    if key == ("POST", "/api/cash/late"):
+        s.open_late(c, staff, body.get("denoms"), body.get("note"), body.get("confirmed")); sheet_sync.kick(); return s.cash_view(c, staff)
+
     # 結帳
     if key == ("GET", "/api/cart"):
         return s.cart_view(c, staff)
@@ -112,7 +115,7 @@ def route(method, path, staff, body, query, token):
     if key == ("POST", "/api/day/expense/delete"):
         s.delete_expense(c, staff, _int(body.get("id"))); sheet_sync.kick(); return s.day_page(c, staff)
     if key == ("POST", "/api/day/handover"):
-        s.handover(c, staff, body.get("denoms"), body.get("left"), body.get("note"), body.get("confirmed")); sheet_sync.kick(); return s.day_page(c, staff)
+        s.handover(c, staff, body.get("denoms"), body.get("note"), body.get("confirmed")); sheet_sync.kick(); return s.day_page(c, staff)
     if key == ("POST", "/api/day/handover/cancel"):
         s.cancel_handover(c, staff); sheet_sync.kick(); return s.day_page(c, staff)
     if key == ("POST", "/api/day/close"):

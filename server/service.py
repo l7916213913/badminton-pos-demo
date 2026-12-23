@@ -309,9 +309,9 @@ def login(conn, staff_id, pin):
 
 
 def landing_page(conn):
-    """登入後先去哪：今天還沒開帳就先開帳（舊版「步驟 1／2」）。"""
+    """登入後先去哪：今天還沒開帳（或早班交班後晚班還沒開帳）就先開帳（舊版「步驟 1／2」）。"""
     st = day_state(conn)
-    return "/cash.html" if not st["opened"] and not st["closed"] else "/checkout.html"
+    return "/cash.html" if (not st["opened"] and not st["closed"]) or st["late_open_needed"] else "/checkout.html"
 
 
 def staff_from_token(conn, token):
@@ -372,6 +372,7 @@ def day_state(conn):
     cutoff = _cutoff(conn)
     overdue = opened and not closed and now(conn) >= _overdue_at(date, cutoff)
     return {"business_date": date, "opened": opened, "closed": closed, "overdue": overdue, "cutoff": cutoff,
+            "late_open_needed": opened and not closed and _late_open_needed(conn, date),
             "opened_at": row["opened_at"] if row else None, "opened_by": row["opened_by"] if row else None,
             "closed_at": row["closed_at"] if row else None, "float": row["float"] if row and opened else None}
 
@@ -384,6 +385,8 @@ def _assert_can_sell(conn):
         raise PosError("今天還沒開帳，請先完成開帳。", 409, code="NOT_OPENED")
     if st["overdue"]:
         raise PosError(f"營業日 {st['business_date']} 還沒日結，已經過了換日時間 {st['cutoff']}。請先日結，再開新的一天。", 409, code="OVERDUE")
+    if st["late_open_needed"]:
+        raise PosError("早班已交班，請晚班先點錢箱完成開帳，才能結帳。", 409, code="LATE_NOT_OPENED")
     return st
 
 
@@ -471,17 +474,59 @@ def correct_open(conn, staff, target, denoms, note="", confirmed=False):
         conn.execute("update cash_counts set target = ?, counted = ?, denoms_json = ?, note = ? where id = ?",
                      (target, counted, json.dumps(denoms), (note or "").strip()[:200], before["id"]))
         conn.execute("update business_days set float = ? where business_date = ?", (counted, date))
-        # 班結後才改開帳：差的是早班的起點，早班應有現金跟著調整
+        # 交班後才改開帳：差的是早班的起點，早班應有現金跟著調整
         conn.execute("update cash_counts set expected = expected + ? where business_date = ? and kind = 'HANDOVER' and left_json is not null",
                      (counted - before["counted"], date))
         log(conn, staff, "開帳結班", f"修改開帳：清點 {before['counted']} → {counted} 元，目標 {before['target']} → {target} 元")
 
 
+def _late_open(conn, date):
+    """晚班開帳：接班時點錢箱的紀錄（開帳的第 2 班）。"""
+    return _count_view(_counts(conn, date, "OPEN", 2))
+
+
+def _late_open_needed(conn, date):
+    return bool(_handover(conn, date)) and not _late_open(conn, date)
+
+
+def _can_redo_late(conn, staff, late):
+    return late["by"] == staff["name"] or can(conn, staff, "CORRECT_CASH")
+
+
+def open_late(conn, staff, denoms, note="", confirmed=False):
+    """晚班開帳（六日）：交班後點錢箱，跟早班留下的錢核對；不一樣要填原因。只是核對，不改兩班差額的算法。
+    點錯可以重點：自己點的，或有更正權限的人。"""
+    require(conn, staff, "OPEN_CASH")
+    if confirmed is not True:
+        raise PosError("請勾選「我已人工清點上述面額與數量」")
+    denoms, counted = _parse_denoms(denoms)
+    note = (note or "").strip()[:200]
+    with tx(conn):
+        date = _assert_day_editable(conn)["business_date"]
+        ho = _handover(conn, date)
+        if not ho:
+            raise PosError("早班還沒交班，不用做晚班開帳", 409)
+        if counted != ho["left"] and not note:
+            raise PosError(f"點到 {counted} 元，跟早班留下的 {ho['left']} 元不一樣，請填原因")
+        before = ho["late_open"]
+        if before and not _can_redo_late(conn, staff, before):
+            raise PosError("晚班已經開帳；要重點請由本人或有更正權限的人處理", 403, code="NO_PERMISSION")
+        conn.execute("delete from cash_counts where business_date = ? and kind = 'OPEN' and shift_no = 2", (date,))
+        conn.execute("""insert into cash_counts (business_date, kind, shift_no, version, staff_name, target, counted, denoms_json, note, created_at)
+            values (?, 'OPEN', 2, 0, ?, ?, ?, ?, ?, ?)""", (date, staff["name"], ho["left"], counted, json.dumps(denoms), note, stamp(conn)))
+        log(conn, staff, "開帳結班", (f"晚班重新開帳：清點 {before['counted']} → {counted} 元" if before else f"晚班開帳：清點 {counted} 元")
+            + f"，早班留下 {ho['left']} 元，差額 {counted - ho['left']}" + (f"（{note}）" if note else ""))
+        enqueue_live_day(conn, date)
+
+
 def cash_view(conn, staff):
     st = day_state(conn)
     date = st["business_date"]
+    ho = _handover(conn, date) if st["opened"] else None
+    late = ho and {"left": ho["left"], "by": ho["by"], "at": ho["at"], "reason": ho["note"] if ho["left"] != HANDOVER_FLOAT else "",
+                   "open": ho["late_open"], "can_redo": bool(ho["late_open"]) and not st["closed"] and _can_redo_late(conn, staff, ho["late_open"])}
     opening = _count_view(_counts(conn, date, "OPEN", 1)) if st["opened"] else None
-    return {"state": st, "opening": opening,
+    return {"state": st, "opening": opening, "late": late,
             "denominations": pricing.DENOMS, "default_target": int(get_setting(conn, "cash_target_last") or 5000),
             "can_open": can(conn, staff, "OPEN_CASH"), "can_correct": can(conn, staff, "CORRECT_CASH")}
 
@@ -936,7 +981,7 @@ def cart_view(conn, staff):
     st = day_state(conn)
     base = {"day": st, "parking_code": get_setting(conn, "parking_code"), "parking_rate": pricing.PARKING_RATE,
             "parking_max": pricing.PARKING_MAX, "perms": my_permissions(conn, staff)}
-    if not st["opened"] or st["closed"] or st["overdue"]:
+    if not st["opened"] or st["closed"] or st["overdue"] or st["late_open_needed"]:
         return dict(base, tx=None, lines=[], bundles=[], totals=pricing.totals([]))
     with tx(conn):
         t = _current_tx(conn, staff)
@@ -1291,7 +1336,8 @@ def day_view(conn, date=None):
                                   sum(e["amount"] for e in expenses if (e.get("method") or "現金") == "現金"))
     if ho:
         late = ho["left"] + summary["expected"] - ho["expected"]
-        ho["late"] = {"expected": late, "counted": drawer, "diff": drawer - late, "ready": bool(drawer or day["closed_at"])}
+        ho["late"] = {"expected": late, "counted": drawer, "diff": drawer - late, "ready": bool(drawer or day["closed_at"]),
+                      "taken": max(0, drawer - HANDOVER_FLOAT)}   # 晚班也是留底金、其餘投保險箱
     last = conn.execute("select max(coalesce(done_at, created_at)) from transactions where business_date = ?", (date,)).fetchone()[0]
     return {"day": day, "expenses": expenses, "summary": summary, "state": day_state(conn),
             "two_shifts": is_two_shift_day(date), "handover": ho, "counted_denoms": counted_denoms, "float_target": HANDOVER_FLOAT,
@@ -1299,24 +1345,25 @@ def day_view(conn, date=None):
 
 
 def day_page(conn, staff):
-    """日結頁用的資料。早班收走多少，只給做班結的人和有更正權限的人看；晚班只看自己抽屜的應有、實點、差額。"""
+    """日結頁用的資料。早班收走多少，只給做交班的人和有更正權限的人看；晚班只看自己抽屜的應有、實點、差額。"""
     v = day_view(conn)
     v.pop("counted_denoms")
     ho = v["handover"]
     if ho and ho["by"] != staff["name"] and not can(conn, staff, "CORRECT_CASH"):
-        v["handover"] = {"by": ho["by"], "at": ho["at"], "left": ho["left"], "late": ho["late"], "hidden": True}
+        v["handover"] = {"by": ho["by"], "at": ho["at"], "left": ho["left"], "late": ho["late"], "late_open": ho["late_open"],
+                         "note": ho["note"] if ho["left"] != HANDOVER_FLOAT else "", "hidden": True}   # 底金不是 5,000 的原因要讓晚班知道
         s = v["summary"]
         s.update({k: ho["late"][k] for k in ("expected", "counted", "diff")})
         del s["cash_in"], s["cash_tx"]
     return v
 
 
-# ---------- 六日班結（docs/PLAN-班結.md）：早班點鈔、收走營業額、留零用金給晚班；不鎖帳 ----------
+# ---------- 六日交班（docs/PLAN-班結.md）：早班點鈔、底金留錢箱、其餘投保險箱，晚班再開帳；不鎖帳 ----------
 def is_two_shift_day(date):
     return datetime.strptime(date, "%Y-%m-%d").weekday() >= 5
 
 
-HANDOVER_FLOAT = 5000   # 班結固定留給晚班的零用金，不跟當天開帳金額變（使用者 2026-12-23）
+HANDOVER_FLOAT = 5000   # 交班固定留給晚班的零用金，不跟當天開帳金額變（使用者 2026-12-23）
 
 
 def _handover(conn, date):
@@ -1329,50 +1376,61 @@ def _handover(conn, date):
     return {"by": row["staff_name"], "at": row["created_at"], "note": row["note"], "target": row["target"],
             "expected": row["expected"], "counted": row["counted"], "diff": row["counted"] - row["expected"],
             "left": left_total, "taken": row["counted"] - left_total, "left_denoms": left,
-            "taken_denoms": {d: q - left[d] for d, q in denoms.items()}}
+            "taken_denoms": {d: q - left[d] for d, q in denoms.items()}, "late_open": _late_open(conn, date)}
 
 
-def handover(conn, staff, denoms, left, note="", confirmed=False):
+def _keep_float(denoms, total):
+    """從大鈔開始拿走，直到錢箱剩下底金。面額互為倍數，錢夠就一定剛好剩 5,000；不夠就全部留下。"""
+    left = dict(denoms)
+    for d in pricing.DENOMS:
+        take = min(left[str(d)], max(0, total - HANDOVER_FLOAT) // d)
+        left[str(d)] -= take
+        total -= take * d
+    return left, total
+
+
+def handover(conn, staff, denoms, note="", confirmed=False):
     require(conn, staff, "CLOSE_DAY")
     if confirmed is not True:
         raise PosError("請勾選「我已人工清點上述面額與數量」")
     denoms, counted = _parse_denoms(denoms)
-    left, left_total = _parse_denoms(left)
-    if any(left[d] > denoms[d] for d in denoms):
-        raise PosError("留給晚班的張數不能比點到的多")
+    if not counted:
+        raise PosError("請先點錢箱裡的錢")
+    left, left_total = _keep_float(denoms, counted)
     note = (note or "").strip()[:200]
+    if left_total != HANDOVER_FLOAT and not note:
+        raise PosError(f"錢箱會留 {left_total} 元，不是 {HANDOVER_FLOAT} 元，請填原因")
     with tx(conn):
         date = _assert_day_editable(conn)["business_date"]
         if not is_two_shift_day(date):
-            raise PosError("只有六日有兩班，平日直接日結就好", 409)
+            raise PosError("只有六日有兩班要交班，平日直接日結就好", 409)
         if _handover(conn, date):
-            raise PosError("今天已經做過班結；點錯的話請先取消再重做", 409)
+            raise PosError("今天已經交班；點錯的話請先取消再重做", 409)
         view = day_view(conn, date)
         if sum(int(d) * q for d, q in view["day"]["denoms"].items()):
-            raise PosError("日結點鈔已經有數字，請先歸零再做班結", 409)
-        expected, target = view["summary"]["expected"], view["float_target"]
-        if left_total < min(target, counted):
-            raise PosError(f"留給晚班的錢不能少於零用金 {target} 元；抽屜不足就全部留下", 400)
+            raise PosError("日結點鈔已經有數字，請先歸零再交班", 409)
+        expected = view["summary"]["expected"]
         conn.execute("""insert into cash_counts (business_date, kind, shift_no, version, staff_name, target, counted, denoms_json, left_json, expected, note, created_at)
             values (?, 'HANDOVER', 1, 0, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                     (date, staff["name"], target, counted, json.dumps(denoms), json.dumps(left), expected, note, stamp(conn)))
-        log(conn, staff, "開帳結班", f"班結（早班）：應有現金 {expected}、實點 {counted}、差額 {counted - expected}；收走 {counted - left_total}、留 {left_total}"
+                     (date, staff["name"], HANDOVER_FLOAT, counted, json.dumps(denoms), json.dumps(left), expected, note, stamp(conn)))
+        log(conn, staff, "開帳結班", f"交班（早班）：應有現金 {expected}、實點 {counted}、差額 {counted - expected}；收走 {counted - left_total}、留 {left_total}"
             + (f"（{note}）" if note else ""))
         enqueue_live_day(conn, date)
 
 
 def cancel_handover(conn, staff):
-    """點錯重做：做班結的人自己，或有更正權限的人。"""
+    """點錯重做：做交班的人自己，或有更正權限的人。"""
     require(conn, staff, "CLOSE_DAY")
     with tx(conn):
         date = _assert_day_editable(conn)["business_date"]
         ho = _handover(conn, date)
         if not ho:
-            raise PosError("今天還沒做班結", 409)
+            raise PosError("今天還沒交班", 409)
         if ho["by"] != staff["name"] and not can(conn, staff, "CORRECT_CASH"):
-            raise PosError("只能取消自己做的班結；別人做的要由有更正權限的人取消", 403, code="NO_PERMISSION")
+            raise PosError("只能取消自己做的交班；別人做的要由有更正權限的人取消", 403, code="NO_PERMISSION")
         conn.execute("delete from cash_counts where business_date = ? and kind = 'HANDOVER' and left_json is not null", (date,))
-        log(conn, staff, "開帳結班", f"取消班結：原為 {ho['by']} {ho['at']} 實點 {ho['counted']}、差額 {ho['diff']}、收走 {ho['taken']}、留 {ho['left']}")
+        conn.execute("delete from cash_counts where business_date = ? and kind = 'OPEN' and shift_no = 2", (date,))   # 晚班也要重新開帳
+        log(conn, staff, "開帳結班", f"取消交班：原為 {ho['by']} {ho['at']} 實點 {ho['counted']}、差額 {ho['diff']}、收走 {ho['taken']}、留 {ho['left']}")
         enqueue_live_day(conn, date)
 
 
@@ -1380,7 +1438,13 @@ def _handover_note(ho):
     if not ho:
         return ""
     text = f"早班收走 {ho['taken']}（{ho['by']}）、早班差額 {ho['diff']}"
-    return text + (f"、晚班差額 {ho['late']['diff']}" if ho["late"]["ready"] else "")
+    if ho["left"] != HANDOVER_FLOAT:                      # 不是正常底金：原因也帶到 Sheet
+        text += f"、錢箱留 {ho['left']}（{ho['note']}）"
+    opened = ho["late_open"]
+    if opened and opened["counted"] != ho["left"]:
+        text += f"、晚班開帳點到 {opened['counted']}（{opened['note']}）"
+    late = ho["late"]
+    return text + (f"、晚班差額 {late['diff']}；晚班繳回 {late['taken']}、兩班合計 {ho['taken'] + late['taken']}" if late["ready"] else "")
 
 
 DAY_FIELDS = {"claw", "other", "bank", "other_note", "note", "machine_taken_by"}
@@ -1485,6 +1549,8 @@ def close_day(conn, staff):
     with tx(conn):
         st = _assert_day_editable(conn)
         date = st["business_date"]
+        if st["late_open_needed"]:
+            raise PosError("早班已交班，晚班還沒開帳。請先完成晚班開帳再日結。", 409, code="LATE_NOT_OPENED")
         open_carts = conn.execute("""select count(*) from transactions where business_date = ? and status in ('DRAFT','LOCKED')
             and exists (select 1 from transaction_lines l where l.tx_id = transactions.id)""", (date,)).fetchone()[0]
         if open_carts:
