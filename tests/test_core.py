@@ -52,7 +52,8 @@ class PricingTest(unittest.TestCase):
         lines = [dict(line("drink", 20), total=20), dict(line("plan", 3150), total=3150)]
         t = pricing.totals(lines, 0, 1)
         self.assertEqual((t["parking"], t["total"], t["over_limit"]), (30, 3200, False))   # 停車是代收，加進總額、不受折抵上限
-        self.assertEqual(pricing.totals(lines, 0, 5)["parking"], 90)                       # 上限 90（3 小時）
+        self.assertEqual(pricing.totals(lines, 0, 5)["parking"], 90)                       # 一台上限 90（3 小時）
+        self.assertEqual(pricing.totals(lines, 0, [2, 3, 5])["parking"], 240)               # 多台各算各的，加起來沒有上限
         self.assertTrue(pricing.totals(lines, 30, 0)["over_limit"])                        # 手動 30 > 飲料 20；方案不算
 
     def test_stringing_pass_through(self):
@@ -404,6 +405,36 @@ class CheckoutFlowTest(FlowBase):
         s = service.day_view(self.c)["summary"]
         self.assertEqual((s["activity"], s["other_total"]), (3000, 3100))
         self.assertEqual(payload()["day"]["other_note"], "陀螺比賽 3000")
+
+    def test_parking_several_cars(self):
+        """一次結 2～3 台：每台最多 90，加總沒有上限；日結對得上，舊單（沒有分台）金額不變。"""
+        for h in (0, -1, 100, None, True):
+            with self.assertRaises(PosError):
+                service.add_car(self.c, self.pt, h)
+        for h in (2, 3, 5):
+            service.add_car(self.c, self.pt, h)
+        v = service.cart_view(self.c, self.pt)
+        self.assertEqual([(c["hours"], c["amount"]) for c in v["parking_cars"]], [(2, 60), (3, 90), (5, 90)])
+        self.assertEqual(v["totals"]["total"], 240)
+        code = service.get_setting(self.c, "parking_code")
+        service.set_parking(self.c, self.pt, 1, 2)
+        self.assertIn("第 3 台共 2 小時", service.add_product(self.c, self.pt, barcode=code))   # 刷條碼加在最後一台
+        service.set_parking(self.c, self.pt, 0, 0)                               # 0 小時＝拿掉第 1 台
+        self.assertEqual([c["hours"] for c in service.cart_view(self.c, self.pt)["parking_cars"]], [3, 2])
+        with self.assertRaises(PosError):
+            service.set_parking(self.c, self.pt, 1, 2)                           # 沒有第 3 台了
+        service.lock(self.c, self.pt)
+        r = service.complete(self.c, self.pt, "現金", 200, True)
+        self.assertEqual(r["change"], 50)
+        p = service.transaction_payload(self.c, r["id"])
+        self.assertEqual((p["parking_cars"], p["parking_hours"], p["parking_amount"], p["total"]), ([3, 2], 5, 150, 150))
+        s = service.day_view(self.c)["summary"]
+        self.assertEqual((s["parking"], s["usage"], s["expected"], s["reconcile"]), (150, 0, 5150, s["actual"]))
+        self.assertEqual(service.parking_cars({"parking_json": None, "parking_hours": 5}), [5])   # 舊單當一台
+        for _ in range(service.MAX_CARS):
+            service.add_car(self.c, self.pt, 1)
+        with self.assertRaises(PosError):
+            service.add_car(self.c, self.pt, 1)
 
     def test_stringing_and_free_play(self):
         bg65 = self.c.execute("select barcode from products where name = '穿線 BG65'").fetchone()[0]

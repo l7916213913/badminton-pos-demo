@@ -215,6 +215,7 @@ MIGRATIONS = [   # 舊資料庫補欄位；只加不刪，舊資料保留
     ("products", "note", "text"),      # 合作單位談的條件、合約期間
     ("staff", "failed_pins", "integer not null default 0"),   # PIN 連續打錯次數
     ("staff", "locked_until", "text"),                        # 打錯太多次：這個時間以前不能登入
+    ("transactions", "parking_json", "text"),                 # 每台車的停車小時 [2, 3]；舊單是 null，當一台
     ("outbox", "recheck_at", "real"),                         # 送出後沒收到回覆：這個時間過後再送一次最新內容
     ("cash_counts", "left_json", "text"),                     # 六日班結：留給晚班的面額；舊版換班交接的紀錄是 null
 ]

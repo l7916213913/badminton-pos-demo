@@ -986,8 +986,8 @@ def cart_view(conn, staff):
     with tx(conn):
         t = _current_tx(conn, staff)
     lines, apps = _priced_full(conn, t)
-    return dict(base, tx=dict(t), lines=lines, bundles=apps,
-                totals=pricing.totals(lines, t["manual_amount"], t["parking_hours"], pricing.bundle_total(apps)))
+    return dict(base, tx=dict(t), parking_cars=[{"hours": h, "amount": pricing.parking_amount(h)} for h in parking_cars(t)], lines=lines, bundles=apps,
+                totals=pricing.totals(lines, t["manual_amount"], parking_cars(t), pricing.bundle_total(apps)))
 
 
 def _draft(conn, staff):
@@ -1013,9 +1013,9 @@ def _add_line(conn, t, key, name, category, kind, unit, product_id=None, value=0
             values (?,?,?,?,?,?,?,1,?,?,?)""", (t["id"], key, product_id, name, category, kind, unit, value, stamp(conn), house_cut))
 
 
-def _check_limit(conn, t, manual, parking_hours):
+def _check_limit(conn, t, manual, cars):
     lines, apps = _priced_full(conn, t)
-    tot = pricing.totals(lines, manual, parking_hours, pricing.bundle_total(apps))
+    tot = pricing.totals(lines, manual, cars, pricing.bundle_total(apps))
     if tot["over_limit"]:
         raise PosError(f"手動折抵 {manual} 元不能超過飲料、商品、場租的金額 {tot['eligible']} 元（停車費、代收、暢打、活動費不能折）", 409)
     return tot
@@ -1030,10 +1030,11 @@ def add_product(conn, staff, product_id=None, barcode=None):
                 raise PosError("沒有讀到條碼內容", 422)
             if code == get_setting(conn, "parking_code"):
                 t = _open_tx(conn, staff)
-                hours = min(t["parking_hours"] + 1, 99)
-                amount = pricing.parking_amount(hours)
-                conn.execute("update transactions set parking_hours = ?, parking_amount = ? where id = ?", (hours, amount, t["id"]))
-                return f"停車費（共 {hours} 小時，{amount} 元）"
+                cars = parking_cars(t) or [0]            # 刷條碼加在最後一台；要多加一台用畫面上的按鈕
+                cars[-1] = min(cars[-1] + 1, 99)
+                _save_cars(conn, t, cars)
+                which = f"第 {len(cars)} 台" if len(cars) > 1 else ""
+                return f"停車費（{which}共 {cars[-1]} 小時，{pricing.parking_amount(cars[-1])} 元）"
             t = _draft(conn, staff)
             if code.startswith("BW-BKG-"):
                 raise PosError("這是預約條碼。預約系統還沒串接，請刷場租條碼，再用「手動折抵」扣掉已付的金額。", 422)
@@ -1117,13 +1118,56 @@ def set_qty(conn, staff, line_id, qty):
             conn.execute("update transaction_lines set qty = ? where id = ?", (qty, line_id))
 
 
-def set_parking(conn, staff, hours):
+MAX_CARS = 20
+
+
+def parking_cars(t):
+    """這張單每台車的停車小時。舊單只有總時數，當成一台（當時整張單上限就是一台的 90）。"""
+    if t["parking_json"]:
+        return json.loads(t["parking_json"])
+    return [t["parking_hours"]] if t["parking_hours"] else []
+
+
+def _save_cars(conn, t, cars):
+    conn.execute("update transactions set parking_hours = ?, parking_amount = ?, parking_json = ? where id = ?",
+                 (sum(cars), pricing.parking_amount(cars), json.dumps(cars) if cars else None, t["id"]))
+
+
+def parking_text(t):
+    cars = parking_cars(t)
+    return f"{len(cars)} 台（{'、'.join(str(h) for h in cars)} 小時）" if len(cars) > 1 else f"{t['parking_hours']} 小時"
+
+
+def _check_hours(hours):
     if not _is_int(hours) or hours < 0 or hours > 99:
         raise PosError("停車時數要是 0 到 99 的整數")
+
+
+def add_car(conn, staff, hours):
+    """停車費多一台車。每台各自最多收 90，加起來沒有上限。"""
+    _check_hours(hours)
+    if not hours:
+        raise PosError("停車時數至少 1 小時")
     with tx(conn):
         t = _open_tx(conn, staff)
-        conn.execute("update transactions set parking_hours = ?, parking_amount = ? where id = ?",
-                     (hours, pricing.parking_amount(hours), t["id"]))
+        cars = parking_cars(t)
+        if len(cars) >= MAX_CARS:
+            raise PosError(f"一張單最多 {MAX_CARS} 台車，請分開結帳", 409)
+        _save_cars(conn, t, cars + [hours])
+
+
+def set_parking(conn, staff, hours, car=0):
+    """改第 car 台（從 0 算）的小時數；0 小時就拿掉那台。還沒有車時，第 0 台就是新增。"""
+    _check_hours(hours)
+    with tx(conn):
+        t = _open_tx(conn, staff)
+        cars = parking_cars(t)
+        if not cars and car == 0:
+            cars = [0]
+        if not _is_int(car) or not 0 <= car < len(cars):
+            raise PosError("找不到這台車，請重新整理", 404)
+        cars[car] = hours
+        _save_cars(conn, t, [h for h in cars if h])
 
 
 def set_manual(conn, staff, amount, reason):
@@ -1133,7 +1177,7 @@ def set_manual(conn, staff, amount, reason):
         raise PosError("折抵金額要是 0 以上的整數")
     with tx(conn):
         t = _open_tx(conn, staff)
-        _check_limit(conn, t, amount, t["parking_hours"])
+        _check_limit(conn, t, amount, parking_cars(t))
         if amount == 0:
             conn.execute("update transactions set manual_amount = 0, manual_reason = null, manual_by = null where id = ?", (t["id"],))
         else:
@@ -1147,7 +1191,7 @@ def lock(conn, staff):
         lines, apps = _priced_full(conn, t)
         if not lines and not t["parking_hours"]:
             raise PosError("購物車是空的")
-        tot = pricing.totals(lines, t["manual_amount"], t["parking_hours"], pricing.bundle_total(apps))
+        tot = pricing.totals(lines, t["manual_amount"], parking_cars(t), pricing.bundle_total(apps))
         if tot["over_limit"]:
             raise PosError("手動折抵超過可折抵的金額，請調整手動折抵", 409)
         for l in lines:
@@ -1207,7 +1251,7 @@ def complete(conn, staff, method, received, confirmed, invoice_info=None):
     with tx(conn):
         t = _locked(conn, staff)
         lines = _lines(conn, t["id"])
-        tot = pricing.totals(lines, t["manual_amount"], t["parking_hours"], t["bundle_amount"] or 0)
+        tot = pricing.totals(lines, t["manual_amount"], parking_cars(t), t["bundle_amount"] or 0)
         if tot["over_limit"]:
             raise PosError("折抵超過可折抵的金額", 409)
         if tot["total"] == 0:
@@ -1252,6 +1296,7 @@ def cancel_draft(conn, staff):
 def transaction_payload(conn, tx_id):
     t = dict(conn.execute("select * from transactions where id = ?", (tx_id,)).fetchone())
     t["lines"] = _lines(conn, tx_id)
+    t["parking_cars"] = parking_cars(t)
     t["stringing"] = pricing.stringing_split(t["lines"])
     return t
 
@@ -1312,7 +1357,7 @@ def invoice_preview(conn, staff, date=None, tx_id=None):
                             "amount": amount, "category": key})
             by_cat[key] = by_cat.get(key, 0) + amount
         if t["parking_amount"]:   # 停車費是幫停車場代收，加在品項裡
-            by_item.append({"name": f"停車費（代收）{t['parking_hours']} 小時", "qty": 1, "unit": t["parking_amount"],
+            by_item.append({"name": f"停車費（代收）{parking_text(t)}", "qty": 1, "unit": t["parking_amount"],
                             "amount": t["parking_amount"], "category": "代收"})
             by_cat["代收"] = by_cat.get("代收", 0) + t["parking_amount"]
         deductions = []

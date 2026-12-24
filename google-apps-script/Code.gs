@@ -9,12 +9,12 @@
  * 更新：POS 設定頁會比對版本；Sheet 上比較舊時，照設定頁三步（複製 Code.gs → 貼上存檔 → 部署新版本）。
  * 改了這支程式就把 CODE_VERSION 加 1，POS 才知道 Sheet 上的是舊版。
  */
-var CODE_VERSION = 10;  // 9：每日頁品項表只列當天有賣的；10：超過 17 項時最後一列合計「其他 N 項」
+var CODE_VERSION = 11;  // 10：超過 17 項時最後一列合計「其他 N 項」；11：停車費一張單可以好幾台，月報表數量算台數
 var TX_HEADERS = ['單號', '營業日', '狀態', '完成時間', '付款方式', '應收', '品項小計', '議價折抵', '折扣原因', '停車代收', '會員', '收銀員', '作廢時間', '作廢人', '更新時間', '組合折扣', '套用組合', '作廢原因',
   '穿線收款', '應付教練', '館方服務費'];   // 穿線收款＝應付教練（線材＋工資）＋館方服務費；沒有穿線的單留空白
 
-// POS停車：停車費是幫停車場代收（每小時 30、最多 90），月底整筆繳給停車場。欄位之後照館方停車表再對。
-var PARKING_HEADERS = ['單號', '營業日', '完成時間', '停車時數', '停車費', '狀態', '收銀員', '更新時間'];
+// POS停車：停車費是幫停車場代收（每台每小時 30、一台最多 90），月底整筆繳給停車場。欄位之後照館方停車表再對。
+var PARKING_HEADERS = ['單號', '營業日', '完成時間', '停車時數', '停車費', '狀態', '收銀員', '更新時間', '台數'];
 var LINE_HEADERS = ['單號', '序', '品名', '分類', '類型', '原價', '成交價', '數量', '小計', '套用折扣', '組合名稱'];
 // POS日結：對齊館方「羽球館｜每日結帳」底部的每日摘要列（前面多一欄營業日當鍵）
 var DAY_BASE_HEADERS = ['營業日', '場租一般', '方案使用', '投幣機', '飲料食品', '商品', '活動其他', '娃娃機', '使用營收', '方案預收', '支出', '實際收款', '存銀行', '現金差額', '備註'];
@@ -130,7 +130,7 @@ function upsertParking_(ss, t) {
   var existing = rowsWithKey_(sh, t.id);
   if (!has) { existing.forEach(function (r) { sh.deleteRow(r); }); return; }
   var row = [t.id, t.business_date, t.done_at || '', t.parking_hours, t.parking_amount, STATUS[t.status] || t.status, t.staff_name,
-    Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss')];
+    Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss'), (t.parking_cars || []).length || 1];
   if (existing.length) sh.getRange(existing[existing.length - 1], 1, 1, row.length).setValues([row]);
   else sh.appendRow(row);
 }
@@ -181,30 +181,54 @@ function upsertDay_(ss, d) {
 
 // 第一欄（營業日）固定成純文字，避免被 Sheet 自動轉成日期，報表公式才比得到
 // 停車費月報表「停車費 2026-12」：第 1 列統計、第 3 列表頭、第 4 列起每天一列（照館方停車表：日期、數量、小計、備註）。
-// 數量、小計（POS）是公式，從「POS停車」算：完成的單一張算一台、金額照實收（作廢不算），所以結帳後就會跟著變。
+// 數量、小計（POS）是公式，從「POS停車」算：照每張單的台數加總（舊資料沒有台數的算一台）、金額照實收（作廢不算），所以結帳後就會跟著變。
 // 這個分頁只在第一次用到那個月時建立，之後不再覆寫：館方補記、備註、自己插入的欄位都會保留。
+// 例外：第 11 版以前建的，數量公式是一張單算一台，只把那一欄的公式和說明換成新版。
 var PARKING_REPORT_HEADERS = ['日期', '數量（POS）', '小計（POS）', '補記數量', '補記金額', '數量', '小計', '備註'];
+
+var PARKING_NOTE = 'POS 有收停車費的單會自動帶入（一張單有幾台就算幾台、金額照實收，作廢不算）。補記數量、補記金額、備註可以自己填，' +
+  '例如活動免收的車；也可以自己插入欄位，上面的統計會跟著算。';
+
+// 那一天（A 欄第 r 列）完成的停車單
+function parkingHit_(r) {
+  var key = "ARRAYFORMULA(IFERROR(TEXT('POS停車'!$B$2:$B,\"yyyy-mm-dd\"),'POS停車'!$B$2:$B))";
+  return '(' + key + '=IFERROR(TEXT($A' + r + ',"yyyy-mm-dd"),$A' + r + "))*('POS停車'!$F$2:$F=\"完成\")";
+}
+
+function parkingCount_(r) {
+  return '=SUMPRODUCT(' + parkingHit_(r) + ",ARRAYFORMULA(IF('POS停車'!$I$2:$I=\"\",1,'POS停車'!$I$2:$I)))";
+}
+
+function upgradeParkingReport_(ss, sh) {
+  if (sh.getLastRow() < 4 || sh.getRange('B3').getValue() !== PARKING_REPORT_HEADERS[1]) return;   // 館方自己改過版面就不動
+  var old = function (f) { return /^=SUMPRODUCT\(/.test(f) && f.indexOf('POS停車') > 0 && f.indexOf('$I$2') < 0; };
+  if (!old(sh.getRange('B4').getFormula())) return;
+  sheet_(ss, 'POS停車', PARKING_HEADERS);   // 先確定「台數」欄存在
+  var n = sh.getLastRow() - 3;
+  sh.getRange(4, 2, n, 1).getFormulas().forEach(function (f, i) {
+    if (old(f[0])) sh.getRange(4 + i, 2).setFormula(parkingCount_(4 + i));
+  });
+  if (String(sh.getRange('A2').getValue()).indexOf('一張單算一台') > 0) sh.getRange('A2').setValue(PARKING_NOTE);
+}
 
 function parkingReport_(ss, month) {
   if (!/^\d{4}-\d{2}$/.test(month)) return null;
   var name = '停車費 ' + month;
-  if (ss.getSheetByName(name)) return null;
+  var made = ss.getSheetByName(name);
+  if (made) { upgradeParkingReport_(ss, made); return null; }
   sheet_(ss, 'POS停車', PARKING_HEADERS).getRange('B:B').setNumberFormat('@');   // 公式要參照它：先確定存在（舊資料已是日期也比對得到）
   var p = month.split('-'), days = new Date(+p[0], +p[1], 0).getDate(), last = 3 + days;
   var sh = ss.insertSheet(name);
-  var key = "ARRAYFORMULA(IFERROR(TEXT('POS停車'!$B$2:$B,\"yyyy-mm-dd\"),'POS停車'!$B$2:$B))";
-  var done = "('POS停車'!$F$2:$F=\"完成\")";
   var rows = [];
   for (var d = 1; d <= days; d++) {
-    var r = 3 + d, hit = '(' + key + '=IFERROR(TEXT($A' + r + ',"yyyy-mm-dd"),$A' + r + '))*' + done;
-    rows.push([month + '-' + ('0' + d).slice(-2), '=SUMPRODUCT(' + hit + ')', "=SUMPRODUCT(" + hit + ",'POS停車'!$E$2:$E)",
+    var r = 3 + d;
+    rows.push([month + '-' + ('0' + d).slice(-2), parkingCount_(r), '=SUMPRODUCT(' + parkingHit_(r) + ",'POS停車'!$E$2:$E)",
       '', '', '=N(B' + r + ')+N(D' + r + ')', '=N(C' + r + ')+N(E' + r + ')', '']);
   }
   sh.getRange('A4:A' + last).setNumberFormat('@');
   sh.getRange(1, 1, 1, 8).setValues([['停車費 ' + month, '', '總車數', '=SUM(F4:F' + last + ')', '總金額', '=SUM(G4:G' + last + ')',
     'POS 代收', '=SUM(C4:C' + last + ')']]);
-  sh.getRange('A2').setValue('POS 有收停車費的單會自動帶入（一張單算一台、金額照實收，作廢不算）。補記數量、補記金額、備註可以自己填，' +
-    '例如活動免收的車；也可以自己插入欄位，上面的統計會跟著算。');
+  sh.getRange('A2').setValue(PARKING_NOTE);
   sh.getRange(3, 1, 1, PARKING_REPORT_HEADERS.length).setValues([PARKING_REPORT_HEADERS]);
   sh.getRange(4, 1, days, 8).setValues(rows);
   sh.getRange('A1:H1').setFontWeight('bold'); sh.getRange('A3:H3').setFontWeight('bold');

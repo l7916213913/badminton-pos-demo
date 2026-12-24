@@ -83,7 +83,8 @@ def route(method, path, staff, body, query, token):
         elif act == "setqty": s.set_qty(c, staff, _int(body.get("line_id")), _int(body.get("qty")))
         elif act == "price": s.set_line_price(c, staff, _int(body.get("line_id")), _int(body.get("price")) if body.get("price") is not None else None, body.get("reason"))
         elif act == "manual": s.set_manual(c, staff, _int(body.get("amount")), body.get("reason"))
-        elif act == "parking": s.set_parking(c, staff, _int(body.get("hours")))
+        elif act == "parking" and "add" in body: s.add_car(c, staff, _int(body.get("add")))
+        elif act == "parking": s.set_parking(c, staff, _int(body.get("hours")), _int(body.get("car", 0)))
         elif act == "lock": s.lock(c, staff)
         elif act == "unlock": s.unlock(c, staff)
         elif act == "complete":

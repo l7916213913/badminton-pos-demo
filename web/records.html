@@ -38,7 +38,7 @@
       const items = t.lines.map(l => esc(l.name) + (l.qty > 1 ? ' ×' + l.qty : '') + (l.label ? `（${esc(l.label)}）` : '')).join('、') || '（空單）';
       const bundleText = (() => { try { return JSON.parse(t.bundle_json || '[]').map(x => `${esc(x.name)}${x.times > 1 ? ' ×' + x.times : ''} ${money(-x.discount)}`).join('、'); } catch (e) { return ''; } })();
       const extra = [bundleText ? `組合折扣：${bundleText}` : '', t.manual_amount ? `議價折抵 ${money(t.manual_amount)}${t.manual_reason ? '：' + esc(t.manual_reason) : ''}（${esc(t.manual_by || '')}）` : '',
-        t.parking_amount ? `停車代收 ${t.parking_hours} 小時 ${money(t.parking_amount)}` : '',
+        t.parking_amount ? `停車代收 ${(t.parking_cars || []).length > 1 ? `${t.parking_cars.length} 台` : `${t.parking_hours} 小時`} ${money(t.parking_amount)}` : '',
         t.carrier ? `載具 ${esc(t.carrier)}` : '', t.buyer_ban ? `統編 ${esc(t.buyer_ban)}${t.buyer_title ? ' ' + esc(t.buyer_title) : ''}` : '',
         t.donate_code ? `捐贈 ${esc(t.donate_code)}` : ''].filter(Boolean).join('；');
       let action = '';

@@ -1,15 +1,16 @@
 """價格與日結計算。只有純函式，不碰資料庫；tests/test_core.py 直接測。"""
 
 PARKING_RATE = 30          # 停車費（幫停車場代收）：每小時元
-PARKING_MAX = 90           # 停車費上限：3 小時以上都收 90
+PARKING_MAX = 90           # 一台車的上限：3 小時以上都收 90；一次結多台就各算各的再加總
 COIN_UNIT = 50             # 投幣機一次 50 元，日結填次數
 COURTS = ["1", "2", "3", "4", "5", "6", "A", "B"]   # 投幣機以場地區分
 DENOMS = [1000, 500, 100, 50, 10, 5, 1]
 REVENUE_CATS = ("drink", "goods", "court")          # 會套折扣的分類；方案、代收、活動（暢打）不折
 
 
-def parking_amount(hours):
-    return min(hours * PARKING_RATE, PARKING_MAX)
+def parking_amount(cars):
+    """cars 是每台車的小時數，例 [2, 3, 5]；只給一個數字就是一台。"""
+    return sum(min(h * PARKING_RATE, PARKING_MAX) for h in ([cars] if isinstance(cars, int) else cars))
 
 
 def pass_through(line):
@@ -219,12 +220,12 @@ def is_activity(line):
     return str(line.get("line_key") or "").startswith("act:")
 
 
-def totals(priced_lines, manual=0, parking_hours=0, bundle=0):
+def totals(priced_lines, manual=0, parking=0, bundle=0):
     """順序：品項價格（含改價、期間折扣）→ 組合折扣 → 手動折抵 → 加上停車費代收。
     手動折抵不得超過飲料、商品、場租扣掉組合折扣後的金額；停車費是幫停車場代收，不能折、也不受上限影響。"""
     gross = sum(l["total"] for l in priced_lines)
     eligible = sum(l["total"] for l in priced_lines if l["kind"] == "sale" and l["category"] in REVENUE_CATS) - bundle
-    parking = parking_amount(parking_hours)
+    parking = parking_amount(parking)
     return {"gross": gross, "bundle": bundle, "eligible": eligible, "manual": manual, "parking": parking,
             "total": gross - bundle - manual + parking, "over_limit": manual > eligible}
 

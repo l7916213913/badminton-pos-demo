@@ -29,7 +29,8 @@
   }
 
   const courts = () => cat.products.filter(p => (p.category === 'court' || p.category === 'event') && p.active && !p.partner);   // 快捷列不放合作單位包場（在場租分類裡點）
-  const parkHint = () => `每小時 ${money(cart.parking_rate)}，最多 ${money(cart.parking_max)}`;
+  const parkHint = () => `每台每小時 ${money(cart.parking_rate)}，一台最多 ${money(cart.parking_max)}`;
+  const parkSum = () => { const n = (cart.parking_cars || []).length; return n > 1 ? `${n} 台` : `${cart.tx.parking_hours} 小時`; };
 
   function closedView() {
     const d = cart.day;
@@ -62,10 +63,9 @@
     const q = (ui.search || '').trim().toLowerCase();
     const list = cat.products.filter(p => p.active && (!ui.searchCat || p.category === ui.searchCat) &&
       (!q || p.name.toLowerCase().includes(q) || p.barcode.includes(q) || (CATS[p.category] || '').includes(q))).sort(bySort);
-    // 停車費不是商品主檔裡的品項：搜「停車」或看全部、代收時列在最前面，按一次加 1 小時
-    // 停車費不是商品主檔裡的品項：「停車費」分頁（或在全部搜「停車」）列 +1／+2 小時
-    const parkBtns = [1, 2].map(h => `<button type="button" class="parking" data-parkadd="${h}"><span>停車費 ${h} 小時（代收）</span><span class="num">+${money(cart.parking_rate * h)}</span></button>`).join('');
-    if (ui.searchCat === 'parking') return parkBtns + `<p class="small muted" style="grid-column:1/-1;margin:4px 0 0">幫停車場代收 · ${parkHint()}</p>`;
+    // 停車費不是商品主檔裡的品項：「停車費」分頁（或在全部搜「停車」）按一下＝多一台車
+    const parkBtns = [1, 2, 3].map(h => `<button type="button" class="parking" data-parkadd="${h}"><span>＋一台 ${h} 小時${h === 3 ? '以上' : ''}</span><span class="num">+${money(Math.min(cart.parking_rate * h, cart.parking_max))}</span></button>`).join('');
+    if (ui.searchCat === 'parking') return parkBtns + `<p class="small muted" style="grid-column:1/-1;margin:4px 0 0">幫停車場代收 · 按一下加一台車，多台就多按幾下 · ${parkHint()}</p>`;
     const park = !ui.searchCat && q && '停車費 parking'.includes(q) ? parkBtns : '';
     return (park + list.map(p => `<button type="button" data-pid="${p.id}" ${locked ? 'disabled' : ''}><span>${esc(p.name)}</span><span class="num">${money(p.price)}</span></button>`).join('')) || '<p class="muted">找不到符合的商品。</p>';
   }
@@ -107,7 +107,7 @@
   function cartTable(draft) {
     const t = cart.tx, tot = cart.totals;
     const count = cart.lines.reduce((n, l) => n + l.qty, 0);
-    const head = `<div class="cart-head"><span>購物車</span><small>${count || t.parking_hours ? `${cart.lines.length} 項 · 共 ${count} 件${t.parking_hours ? ` · 停車 ${t.parking_hours} 小時` : ''}` : '還沒有東西'}</small></div>`;
+    const head = `<div class="cart-head"><span>購物車</span><small>${count || t.parking_hours ? `${cart.lines.length} 項 · 共 ${count} 件${t.parking_hours ? ` · 停車 ${parkSum()}` : ''}` : '還沒有東西'}</small></div>`;
     if (!cart.lines.length && !t.parking_hours && !t.manual_amount) return `<div class="cartbox">${head}<p class="muted cart-empty">刷條碼、按場租快捷，或用「手動找商品」加入。</p></div>`;
     let rows = cart.lines.map(l => {
       const changed = l.final !== l.unit;
@@ -123,9 +123,10 @@
       <td class="r num"><b>${money(-a.discount)}</b></td></tr>`; });
     if (t.manual_amount) rows += `<tr class="deduct"><td class="name"><b>議價折抵</b><div class="sub">${esc(t.manual_reason || '沒填原因')} · ${esc(t.manual_by || '')}</div></td><td></td>
       <td class="r num"><b>${money(-t.manual_amount)}</b>${can('MANUAL_DISCOUNT') ? '<br><button type="button" class="small linkish" data-manual>修改</button>' : ''}</td></tr>`;
-    if (t.parking_hours) rows += `<tr><td class="name"><b>停車費（代收）</b><div class="sub">${parkHint()}</div></td>
-      <td>${!draft ? `<span class="num">${t.parking_hours} 小時</span>` : `<span class="qty"><button type="button" data-park="-1" aria-label="少一小時">−</button><input type="number" min="0" max="99" value="${t.parking_hours}" data-setpark aria-label="停車小時">
-        <button type="button" data-park="1" aria-label="多一小時">＋</button></span> <span class="small muted">小時</span>`}</td><td class="r num"><b>${money(tot.parking)}</b></td></tr>`;
+    const cars = cart.parking_cars || [];   // 一台車一列，各自最多 90
+    cars.forEach((c, i) => { rows += `<tr><td class="name"><b>停車費${cars.length > 1 ? ` 第 ${i + 1} 台` : ''}</b><div class="sub">代收 · ${c.hours} 小時${cars.length > 1 ? '' : ` · 最多 ${money(cart.parking_max)}`}</div></td>
+      <td>${!draft ? `<span class="num">${c.hours} 小時</span>` : `<span class="qty"><button type="button" data-park="${c.hours - 1}" data-car="${i}" aria-label="少一小時">−</button><input type="number" min="0" max="99" value="${c.hours}" data-setpark="${i}" aria-label="第 ${i + 1} 台停車小時">
+        <button type="button" data-park="${c.hours + 1}" data-car="${i}" aria-label="多一小時">＋</button></span>`}</td><td class="r num"><b>${money(c.amount)}</b></td></tr>`; });
     return `<div class="cartbox">${head}<div class="cart-scroll" id="cartScroll"><table class="cart"><tbody>${rows}</tbody></table></div></div>`;
   }
 
@@ -147,7 +148,7 @@
       <div class="tot"><span>品項小計</span><span class="num">${money(tot.gross)}</span></div>
       ${tot.bundle ? `<div class="tot"><span>組合優惠</span><span class="num">${money(-tot.bundle)}</span></div>` : ''}
       ${tot.manual ? `<div class="tot"><span>議價折抵</span><span class="num">${money(-tot.manual)}</span></div>` : ''}
-      ${tot.parking ? `<div class="tot"><span>停車費代收 ${t.parking_hours} 小時</span><span class="num">+${money(tot.parking)}</span></div>` : ''}
+      ${tot.parking ? `<div class="tot"><span>停車費代收 ${parkSum()}</span><span class="num">+${money(tot.parking)}</span></div>` : ''}
       <div class="tot big"><span>應收</span><span class="num">${money(tot.total)}</span></div><div class="stack" style="margin-top:12px">`;
     if (can('MANUAL_DISCOUNT')) h += `<button type="button" data-manual ${!cart.lines.length ? 'disabled' : ''}>${t.manual_amount ? '修改議價' : '議價（輸入應付金額）'}</button>`;
     if (draft) {
@@ -255,13 +256,13 @@
     const b = e.target.closest('button'); if (!b || b.disabled) return;
     const d = b.dataset;
     if (d.pid) act('add', { product_id: +d.pid }, r => { ui.scanMsg = { ok: true, text: `已加入 ${r.result.added}` }; ui.newCode = null; POS.sound('ok'); });
-    else if ('parkadd' in d) { const h = +d.parkadd || 1; act('parking', { hours: cart.tx.parking_hours + h }, () => { ui.scanMsg = { ok: true, text: `已加入停車費 ${h} 小時（代收）` }; POS.sound('ok'); }); }
+    else if ('parkadd' in d) { const h = +d.parkadd || 1; act('parking', { add: h }, r => { ui.scanMsg = { ok: true, text: `已加入停車費 1 台 ${h} 小時${h === 3 ? '以上' : ''}${r.parking_cars.length > 1 ? `，共 ${r.parking_cars.length} 台` : ''}` }; POS.sound('ok'); }); }
     else if ('codes' in d) { ui.showCodes = !ui.showCodes; render(); }
     else if ('scat' in d) { ui.searchCat = d.scat; document.querySelectorAll('[data-scat]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); refreshSearch(); }
     else if (d.ssort) { ui.searchSort = d.ssort; document.querySelectorAll('[data-ssort]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); refreshSearch(); document.getElementById('searchResults').scrollTop = 0; }
     else if ('search' in d) { ui.search = ui.search === null ? '' : null; render(); if (ui.search !== null) document.getElementById('searchBox').focus(); }
     else if (d.qty) act('qty', { line_id: +d.line, delta: +d.qty });
-    else if (d.park) act('parking', { hours: Math.max(0, cart.tx.parking_hours + +d.park) });
+    else if (d.park) act('parking', { car: +d.car, hours: Math.max(0, +d.park) });
     else if (d.opOpen) { ui.priceLine = +d.opOpen; render(); }
     else if ('opCancel' in d) { ui.priceLine = null; render(); }
     else if (d.opSave) act('price', { line_id: +d.opSave, price: parseInt(document.getElementById('opPrice').value, 10), reason: document.getElementById('opReason').value },
@@ -328,7 +329,7 @@
     const t = e.target;
     if (t.id === 'paid') { ui.confirmed = t.checked; if (t.checked) ui.focus = 'completeBtn'; render(); }
     else if (t.dataset.setqty) { const n = parseInt(t.value, 10); act('setqty', { line_id: +t.dataset.setqty, qty: n >= 0 ? n : 1 }); }
-    else if ('setpark' in t.dataset) { const n = parseInt(t.value, 10); act('parking', { hours: n >= 0 ? n : 0 }); }
+    else if ('setpark' in t.dataset) { const n = parseInt(t.value, 10); act('parking', { car: +t.dataset.setpark, hours: n >= 0 ? n : 0 }); }
   });
 
   // 游標沒停在任何欄位時（點到空白、關掉小視窗、切回這個視窗）自動回掃碼欄，掃描槍才不會掃了沒反應。

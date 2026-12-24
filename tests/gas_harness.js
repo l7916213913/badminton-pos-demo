@@ -62,6 +62,9 @@ class Range {
     v.forEach((row, i) => row.forEach((x, j) => this.sh.set(this.r + i, this.c + j, x)));
     return this;
   }
+  getFormulas() { return this.getValues().map(r => r.map(v => (String(v)[0] === '=' ? v : ''))); }
+  getFormula() { return this.getFormulas()[0][0]; }
+  setFormula(x) { return this.setValue(x); }
   setValue(x) { this.sh.set(this.r, this.c, x); return this; }
   getRow() { return this.r; }
   createTextFinder(text) {

@@ -97,6 +97,8 @@ py -3 -m unittest discover -s tests        # 全部（約 8 秒）
 | | very_old_sheet_without_info | 沒有版本號的舊版也提示更新 |
 | | network_failure_is_reported_not_raised | 連不到只回報，不讓 POS 掛掉 |
 | | no_sheet_configured | 沒設定 Sheet 時不動作 |
+| 停車費多台 | parking_several_cars | 每台最多 90、加總沒有上限、刷條碼加在最後一台、舊單當一台、日結對帳 |
+| | parking_report_counts_cars | POS停車 記台數；舊月報表只換數量公式，館方填的不動 |
 | 活動費 | activity_fee | 自訂名稱與金額、算活動／其他、不能折、作廢後不算、Sheet 備註 |
 | 商品改名與常用 | rename_product | 改名、改價有記錄，舊單保留當時名稱；空白、太長、重複、場租不能改；沒權限不能改 |
 | 商品改名與常用 | sold_counts_recent_orders | 「常用」看最近 30 天的單數，作廢不算、買多件只算一次 |

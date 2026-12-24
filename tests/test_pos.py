@@ -712,6 +712,29 @@ class AppsScriptRunTest(FlowBase):
         self.assertTrue(all(r["ok"] for r in out["results"]), out["results"])
         self.assertEqual(out["sheets"]["停車費 2026-11"], kept)
 
+    def test_parking_report_counts_cars(self):
+        # 一張單 3 台：POS停車 記台數 3；第 11 版以前建的月報表只換掉系統的數量公式，補記、備註、館方改過的格子不動
+        self.open()
+        for h in (2, 3, 5):
+            service.add_car(self.c, self.pt, h)
+        service.lock(self.c, self.pt)
+        service.complete(self.c, self.pt, "現金", 240, True)
+        calls = [{"action": "upsertTransaction", "data": json.loads(r["payload"])}
+                 for r in self.c.execute("select payload from outbox where kind = 'transaction'").fetchall()]
+        out = self.run_gas(calls)
+        self.assertEqual((out["sheets"]["POS停車"][1][4], out["sheets"]["POS停車"][1][8]), (240, 3))
+        fresh = out["sheets"]["停車費 2026-11"]
+        self.assertIn("$I$2", fresh[3][1])
+        was = "=SUMPRODUCT((ARRAYFORMULA('POS停車'!$B$2:$B)=$A4)*('POS停車'!$F$2:$F=\"完成\"))"
+        old = [["停車費 2026-11"] + [""] * 7, ["POS 自動帶入（一張單算一台、金額照實收）"] + [""] * 7, fresh[2][:8],
+               ["2026-11-01", was, "=C", 2, 60, "=F", "=G", "活動免收"], ["2026-11-02", 7, "=C", "", "", "=F", "=G", "館方手改"]]
+        out = self.run_gas(calls, old_sheets=[{"name": "停車費 2026-11", "rows": old}])
+        self.assertTrue(all(r["ok"] for r in out["results"]), out["results"])
+        sh = out["sheets"]["停車費 2026-11"]
+        self.assertEqual(sh[3][1], fresh[3][1])
+        self.assertEqual((sh[3][2:], sh[4]), (old[3][2:], old[4]))
+        self.assertIn("有幾台就算幾台", sh[1][0])
+
     def test_court_rename_to_event_price(self):
         # 館方要求「平日離峰」改叫「活動價」：舊資料庫升級時改名、價錢條碼不變；已經有新名稱就不重複改
         old = self.c.execute("select id, barcode, price from products where name = '場租 活動價（每小時）'").fetchone()
