@@ -88,6 +88,7 @@ py -3 -m unittest discover -s tests        # 全部（約 8 秒）
 | --- | --- | --- |
 | Google Sheet 回寫 | every_finished_tx_queued_for_sheet | 每筆完成的交易都排進待送佇列 |
 | | sheet_flush_sends_retries_and_skips_unsupported | 送出、失敗重試、舊版 Sheet 程式先跳過 |
+| | late_write_from_timed_out_request_is_corrected | 逾時的舊請求晚到蓋掉新數字時，7 分鐘後自動補送最新內容，只補一次 |
 | | day_payload_has_items_and_expenses | 日結資料、建月報表 |
 | | partner_hours_in_day_payload | 合作單位包場時數送到 Sheet |
 | Sheet 程式版本 | outdated_sheet_shows_manual_steps | 舊版只提示三步手動更新，不自己推程式 |
@@ -96,6 +97,7 @@ py -3 -m unittest discover -s tests        # 全部（約 8 秒）
 | | very_old_sheet_without_info | 沒有版本號的舊版也提示更新 |
 | | network_failure_is_reported_not_raised | 連不到只回報，不讓 POS 掛掉 |
 | | no_sheet_configured | 沒設定 Sheet 時不動作 |
+| 活動費 | activity_fee | 自訂名稱與金額、算活動／其他、不能折、作廢後不算、Sheet 備註 |
 | 商品改名與常用 | rename_product | 改名、改價有記錄，舊單保留當時名稱；空白、太長、重複、場租不能改；沒權限不能改 |
 | 商品改名與常用 | sold_counts_recent_orders | 「常用」看最近 30 天的單數，作廢不算、買多件只算一次 |
 | Sheet 程式實際執行 | stringing_columns | 穿線收款、應付教練、館方服務費寫進 POS交易、POS日結，月總表公式指到對的欄；作廢不算、館方服務費不重複算進商品 |

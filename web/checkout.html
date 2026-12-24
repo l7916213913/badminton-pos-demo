@@ -52,7 +52,7 @@
     // 館方要求：快捷只留場租；暢打、停車費在「手動找商品」（停車費有自己的分頁）
     return `<div class="spread" style="margin-top:14px"><h3 style="margin:0">快捷：場租（每小時）</h3>
         <button type="button" class="small" data-codes>${ui.showCodes ? '收起條碼' : '顯示條碼（刷螢幕）'}</button></div>
-      <div class="quick">${items}</div>${codes}`;
+      <div class="quick">${items}<button type="button" class="parking" data-activity ${locked ? 'disabled' : ''}><span class="q-name">活動費</span><span class="q-price">自訂金額</span></button></div>${codes}`;
   }
 
   // 搜尋結果只更新結果區，不重畫整頁：中文輸入法選字中不會被打斷
@@ -222,13 +222,32 @@
     render();
   }
 
+  // 活動費：場地租給別人辦活動，每次金額不同
+  function activity() {
+    const m = POS.modal(`<h2>活動費</h2><p class="small muted">場地租給別人辦活動（例：特賣會、陀螺比賽）。日結算在「活動／其他」，不打折。</p>
+      <form id="actForm" class="stack"><label class="field">活動名稱<input id="actName" maxlength="30" autocomplete="off" placeholder="例：陀螺比賽" required autofocus></label>
+        <label class="field">金額（元）<input id="actAmount" inputmode="numeric" autocomplete="off" maxlength="7" required></label>
+        <div class="actions"><button type="button" data-cancel>不要</button><button type="submit" class="primary">加入購物車</button></div></form>`, { sticky: true });
+    m.el.querySelector('[data-cancel]').addEventListener('click', () => m.close());
+    m.el.querySelector('#actForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      const btn = m.el.querySelector('[type=submit]'); if (btn.disabled) return;
+      const raw = m.el.querySelector('#actAmount').value.replace(/[,，\s]/g, '');
+      if (!/^\d+$/.test(raw)) { toast('金額請填整數，例：3000', true); return; }
+      btn.disabled = true;   // 連按兩下不會加兩次
+      const r = await act('activity', { name: m.el.querySelector('#actName').value, amount: +raw }, r2 => {
+        ui.scanMsg = { ok: true, text: `已加入 ${r2.result.added}` }; ui.newCode = null; POS.sound('ok'); });
+      if (r) { m.close(); document.getElementById('scan')?.focus(); } else btn.disabled = false;
+    });
+  }
+
   async function manual() {
     const t = cart.tx;
     const base = cart.totals.total + cart.totals.manual;    // 還沒議價前的應收（含停車代收）
     const r = await POS.calculator({ title: '議價：輸入應付金額', base, initial: t.manual_amount ? base - t.manual_amount : '',
       reason: t.manual_reason || '', allowClear: !!t.manual_amount,
       hint: `直接輸入議價後客人要付的總金額，系統自動算出折抵多少（例：原本 30,000 議到 29,500 → 輸入 29500）。計算機可以輔助計算，例如預約已付 2 小時：${money(base)}−450×2。` +
-        `最多只能折 ${money(cart.totals.eligible)}（場租、飲料、商品；停車費、代收、暢打不折）。` });
+        `最多只能折 ${money(cart.totals.eligible)}（場租、飲料、商品；停車費、代收、暢打、活動費不折）。` });
     if (r) act('manual', { amount: r.amount, reason: r.reason }, () => toast(r.amount ? `已議價：折抵 ${money(r.amount)}` : '已取消議價'));
   }
 
@@ -249,6 +268,7 @@
       () => { ui.priceLine = null; toast('已改價，完成時會記進操作紀錄'); });
     else if (d.opClear) act('price', { line_id: +d.opClear, price: null }, () => { ui.priceLine = null; });
     else if ('manual' in d) manual();
+    else if ('activity' in d) activity();
     else if ('npCancel' in d) { ui.newCode = null; ui.scanMsg = null; render(); }
     else if ('npSave' in d) run(async () => {
       const code = ui.newCode;
@@ -310,6 +330,19 @@
     else if (t.dataset.setqty) { const n = parseInt(t.value, 10); act('setqty', { line_id: +t.dataset.setqty, qty: n >= 0 ? n : 1 }); }
     else if ('setpark' in t.dataset) { const n = parseInt(t.value, 10); act('parking', { hours: n >= 0 ? n : 0 }); }
   });
+
+  // 游標沒停在任何欄位時（點到空白、關掉小視窗、切回這個視窗）自動回掃碼欄，掃描槍才不會掃了沒反應。
+  // 正在別的欄位打字、開著小視窗、選取文字時不搶；觸控裝置不做，免得一直跳出鍵盤。
+  const mouse = matchMedia('(pointer: fine)').matches;
+  function backToScan() {
+    const a = document.activeElement;
+    if (!mouse || (a && a !== document.body) || document.querySelector('.backdrop') || String(getSelection())) return;
+    document.getElementById('scan')?.focus({ preventScroll: true });
+  }
+  document.addEventListener('click', () => setTimeout(backToScan, 0));
+  document.addEventListener('keyup', e => { if (e.key === 'Escape') backToScan(); });
+  document.addEventListener('keydown', e => { if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) backToScan(); });   // 掃描槍的第一個字也會進掃碼欄
+  window.addEventListener('focus', () => setTimeout(backToScan, 0));
 
   await reload();
 })();

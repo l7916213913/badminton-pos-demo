@@ -13,7 +13,7 @@ TAIPEI = timezone(timedelta(hours=8))
 ADMIN_ROLES = ("老闆", "開發者")          # 權限固定全開，不能被勾掉，避免把自己鎖在外面
 EDITABLE_ROLES = ("店長", "店員", "工讀生")
 PAY_METHODS = ("現金", "轉帳", "TWQR", "LINE Pay")
-CAT_NAMES = {"drink": "飲料食品", "goods": "商品", "court": "場租", "plan": "方案（預收）", "agency": "代收", "event": "活動（暢打）"}
+CAT_NAMES = {"drink": "飲料食品", "goods": "商品", "court": "場租", "plan": "方案（預收）", "agency": "代收", "event": "活動／暢打"}
 VOID_REASONS = ("刷錯", "客人取消", "重複結帳", "付款方式錯")
 
 PERMISSIONS = [
@@ -629,7 +629,7 @@ def _sold_counts(conn, when):
 
 
 CATEGORY_NAMES = {"飲料食品": "drink", "飲料": "drink", "食品": "drink", "商品": "goods", "服務": "goods", "場租": "court",
-                  "方案": "plan", "方案（預收）": "plan", "代收": "agency", "活動": "event", "暢打": "event", "活動（暢打）": "event"}
+                  "方案": "plan", "方案（預收）": "plan", "代收": "agency", "活動": "event", "暢打": "event", "活動（暢打）": "event", "活動／暢打": "event"}
 
 
 def _check_product(barcode, name, category, price):
@@ -1017,7 +1017,7 @@ def _check_limit(conn, t, manual, parking_hours):
     lines, apps = _priced_full(conn, t)
     tot = pricing.totals(lines, manual, parking_hours, pricing.bundle_total(apps))
     if tot["over_limit"]:
-        raise PosError(f"手動折抵 {manual} 元不能超過飲料、商品、場租的金額 {tot['eligible']} 元（停車費、代收、暢打不能折）", 409)
+        raise PosError(f"手動折抵 {manual} 元不能超過飲料、商品、場租的金額 {tot['eligible']} 元（停車費、代收、暢打、活動費不能折）", 409)
     return tot
 
 
@@ -1050,6 +1050,23 @@ def add_product(conn, staff, product_id=None, barcode=None):
             raise PosError(f"「{p['name']}」已停售", 409)
         _add_line(conn, t, f"p{p['id']}", p["name"], p["category"], "sale", p["price"], product_id=p["id"], house_cut=p["house_cut"])
         return p["name"]
+
+
+ACTIVITY_MAX = 999_999
+
+
+def add_activity(conn, staff, name, amount):
+    """活動費：場地租給別人辦活動（特賣會、比賽），每次金額不同，由店員輸入。算「活動／其他」，不打折。"""
+    require(conn, staff, "CHECKOUT")
+    title = " ".join(str(name or "").split())
+    if not title or len(title) > 30:
+        raise PosError("請填活動名稱（最多 30 字），例：陀螺比賽")
+    if not _is_int(amount) or not 1 <= amount <= ACTIVITY_MAX:
+        raise PosError(f"活動費金額要是 1 到 {ACTIVITY_MAX:,} 的整數")
+    with tx(conn):
+        t = _draft(conn, staff)
+        _add_line(conn, t, f"act:{amount}:{title}", f"活動費：{title}", "event", "sale", amount)
+    return f"活動費：{title}（{amount:,} 元）"
 
 
 def set_line_price(conn, staff, line_id, price, reason):
@@ -1210,6 +1227,8 @@ def complete(conn, staff, method, received, confirmed, invoice_info=None):
             if l["override_price"] is not None:
                 log(conn, {"name": l["override_by"]}, "人工改價",
                     f"{t['id']}「{l['name']}」{l['unit']} → {l['override_price']} 元 × {l['qty']}（{l['override_reason']}）")
+            if pricing.is_activity(l):
+                log(conn, staff, "活動費", f"{t['id']}「{l['name']}」{l['unit']} 元 × {l['qty']}")
         for a in json.loads(t["bundle_json"] or "[]"):
             log(conn, staff, "組合優惠", f"{t['id']}「{a['name']}」套用 {a['times']} 次，折扣 {a['discount']} 元")
         if t["manual_amount"]:
@@ -1690,6 +1709,17 @@ def day_partners(conn, date):
     return [{"partner": r["partner"], "hours": r["hours"], "amount": r["amount"]} for r in rows]
 
 
+def _activity_note(conn, date):
+    """當天的活動費寫成「陀螺比賽 3000」，接在活動備註後面，館方每日頁才看得到是哪一場。"""
+    sums = {}
+    for r in conn.execute("select id from transactions where business_date = ? and status = 'DONE' order by id", (date,)):
+        for l in _lines(conn, r["id"]):
+            if pricing.is_activity(l):
+                name = l["name"].removeprefix("活動費：")
+                sums[name] = sums.get(name, 0) + pricing.net_line(l)[0]
+    return "、".join(f"{name} {amount}" for name, amount in sums.items())
+
+
 def enqueue_day(conn, date):
     v = day_view(conn, date)
     d = v["day"]
@@ -1697,7 +1727,8 @@ def enqueue_day(conn, date):
         "business_date": date, "closed": bool(d["closed_at"]), "summary": v["summary"],
         "note": "；".join(x for x in (d["note"], _handover_note(v["handover"])) if x),
         # 報表範本要的原始數字：零用金、投幣機次數、面額張數、支出明細、品項彙總
-        "day": {"float": d["float"], "other_note": d["other_note"], "coin": d["coin"], "denoms": v["counted_denoms"]},
+        "day": {"float": d["float"], "other_note": "、".join(x for x in (d["other_note"], _activity_note(conn, date)) if x),
+                "coin": d["coin"], "denoms": v["counted_denoms"]},
         "expenses": [{"category": e["category"], "amount": e["amount"], "note": e["note"] or "", "staff_name": e["staff_name"],
                       "method": e.get("method") or "現金"} for e in v["expenses"]],
         "items": day_items(conn, date), "partners": day_partners(conn, date)})

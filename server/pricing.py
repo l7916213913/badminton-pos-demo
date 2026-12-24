@@ -214,6 +214,11 @@ def bundle_total(apps):
     return sum(a["discount"] for a in apps or [])
 
 
+def is_activity(line):
+    """活動費（自訂金額）：跟暢打同屬「活動」分類，但沒有商品主檔，用 line_key 分辨。"""
+    return str(line.get("line_key") or "").startswith("act:")
+
+
 def totals(priced_lines, manual=0, parking_hours=0, bundle=0):
     """順序：品項價格（含改價、期間折扣）→ 組合折扣 → 手動折抵 → 加上停車費代收。
     手動折抵不得超過飲料、商品、場租扣掉組合折扣後的金額；停車費是幫停車場代收，不能折、也不受上限影響。"""
@@ -233,7 +238,7 @@ def day_summary(done_txs, day, expenses_total, cash_expenses=None):
     """日結全部從已完成交易推回去，欄位照館方「每日結帳月報表」。
     投幣機、娃娃機的錢不進抽屜，算使用營收，但不算實際收款與應有現金。
     停車費、穿線應付教練的錢是代收：進抽屜、算實際收款，不算館方營收。"""
-    s = dict(court_general=0, plan_use=0, drink=0, goods=0, plan=0, agency=0, event=0, stringer=0, stringing=0, stringing_house=0, parking=0, manual=0,
+    s = dict(court_general=0, plan_use=0, drink=0, goods=0, plan=0, agency=0, event=0, activity=0, stringer=0, stringing=0, stringing_house=0, parking=0, manual=0,
              cash_tx=0, noncash_tx=0, override_discount=0, bundle=0)
     keys = {"court": "court_general", "drink": "drink", "goods": "goods", "plan": "plan", "agency": "agency", "event": "event"}
     for t in done_txs:
@@ -243,7 +248,7 @@ def day_summary(done_txs, day, expenses_total, cash_expenses=None):
                 continue
             passed = pass_through(l)
             s["stringer"] += passed
-            s[keys[l["category"]]] += net_line(l)[0] - passed   # 組合折扣已攤回品項，分類營收是折後金額
+            s["activity" if is_activity(l) else keys[l["category"]]] += net_line(l)[0] - passed   # 組合折扣已攤回品項，分類營收是折後金額
             if l.get("override_price") is not None:
                 s["override_discount"] += (l["unit"] - l["override_price"]) * l["qty"]
         split = stringing_split(t["lines"])
@@ -259,7 +264,7 @@ def day_summary(done_txs, day, expenses_total, cash_expenses=None):
             s["noncash_tx"] += t["total"]
     s["coin"] = coin_amount(day["coin"])
     s["claw"], s["other"], s["bank"] = day["claw"], day["other"], day["bank"]
-    s["other_total"] = s["other"] + s["event"]                # 館方「活動／其他收入」＝手填＋暢打條碼
+    s["other_total"] = s["other"] + s["event"] + s["activity"]   # 館方「活動／其他收入」＝手填＋暢打條碼＋活動費
     s["expenses"] = expenses_total                            # 支出合計（全部付款方式）
     s["cash_expenses"] = expenses_total if cash_expenses is None else cash_expenses   # 只有現金支出從抽屜拿
     s["usage"] = (s["court_general"] + s["plan_use"] + s["coin"] + s["drink"] + s["goods"] + s["other_total"] + s["claw"]

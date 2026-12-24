@@ -17,6 +17,7 @@ _wake = threading.Event()
 _code_wake = threading.Event()
 CODE_DIR = db.ROOT / "google-apps-script"
 CODE_CHECK_EVERY = 6 * 3600   # 平常每 6 小時看一次 Sheet 程式版本；POS 一啟動（含更新後重開）也會先看一次
+RECHECK_AFTER = 7 * 60       # Apps Script 一次最多跑 6 分鐘：過了這段時間，沒回覆的那次一定已經結束
 NET_ERRORS = (urllib.error.URLError, ValueError, TimeoutError, OSError)
 
 
@@ -129,19 +130,28 @@ def check_code(conn, lock):
 
 
 def flush(conn, lock, limit=20):
-    """讀佇列、寫結果時拿鎖；呼叫網路時不拿鎖，櫃台不會因為 Sheet 慢而卡住。"""
+    """讀佇列、寫結果時拿鎖；呼叫網路時不拿鎖，櫃台不會因為 Sheet 慢而卡住。
+    等不到回覆（逾時、斷線、送到一半 POS 重開）時，那次寫入可能還在 Google 端排隊，晚一點才寫進去、
+    蓋掉後來送的新內容。所以送出前先記 recheck_at，收到明確回覆才拿掉；時間到就再送一次最新內容。"""
     with lock:
         endpoint, token, sheet_url = config(conn)
         if not (endpoint and token and sheet_url):
             return 0
+        conn.execute("update outbox set status = 'PENDING', recheck_at = null where status = 'SENT' and recheck_at <= ?", (time.time(),))
         rows = [dict(r) for r in conn.execute("select * from outbox where status = 'PENDING' order by id limit ?", (limit,))]
     sent = 0
     actions = {"transaction": "upsertTransaction", "day": "upsertDay", "feedback": "upsertFeedback"}
     for row in rows:
         action = actions.get(row["kind"], "upsertDay")
+
+        def answered():   # 有明確回覆：這次沒有疑慮，還原成送出前的狀態（更早那次沒回覆的仍要複查）
+            conn.execute("update outbox set recheck_at = ? where id = ?", (row["recheck_at"], row["id"]))
+        with lock:
+            conn.execute("update outbox set recheck_at = ? where id = ?", (time.time() + RECHECK_AFTER, row["id"]))
         try:
             call_sheet(endpoint, {"token": token, "sheetUrl": sheet_url, "action": action, "data": json.loads(row["payload"])})
             with lock:
+                answered()
                 # 送出期間若內容又被更新（例如剛作廢），payload 不同就留給下一輪再送
                 conn.execute("update outbox set status = 'SENT', attempts = attempts + 1, last_error = null, sent_at = ? where id = ? and payload = ?",
                              (service.stamp(conn), row["id"], row["payload"]))
@@ -150,10 +160,12 @@ def flush(conn, lock, limit=20):
             if "不支援的動作" in str(exc):
                 # Apps Script 還是舊版（沒有問題回報分頁）：這筆先擱著，不擋住後面的交易
                 with lock:
+                    answered()
                     conn.execute("update outbox set status = 'UNSUPPORTED', attempts = attempts + 1, last_error = ? where id = ?",
                                  ("Apps Script 是舊版，請重新部署新版 Code.gs", row["id"]))
                 continue
             with lock:
+                answered()
                 conn.execute("update outbox set attempts = attempts + 1, last_error = ? where id = ?", (str(exc)[:300], row["id"]))
             break
         except (urllib.error.URLError, ValueError, TimeoutError, OSError) as exc:

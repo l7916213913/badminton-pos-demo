@@ -373,6 +373,38 @@ class CheckoutFlowTest(FlowBase):
         self.assertEqual(s["reconcile"], s["actual"])
 
 
+    def test_activity_fee(self):
+        """活動費：自訂名稱與金額，算活動／其他，不跟暢打混、不能折；現金與轉帳都對得上，作廢後不算。"""
+        for name, amount in (("", 3000), ("  ", 3000), ("字" * 31, 3000), ("特賣會", 0), ("特賣會", -5), ("特賣會", 1_000_000), ("特賣會", None), ("特賣會", True)):
+            with self.assertRaises(PosError):
+                service.add_activity(self.c, self.pt, name, amount)
+        service.create_promotion(self.c, self.boss, dict(name="場租半價", kind="PERCENT", percent="5", scope="CATEGORY", category="court",
+                                                         date_from="2020-01-01", date_to="2099-12-31"))
+        service.add_activity(self.c, self.pt, "陀螺比賽", 3000)
+        with self.assertRaises(PosError):
+            service.set_manual(self.c, self.pt, 100, "熟客")                     # 活動費不能議價折抵
+        service.lock(self.c, self.pt)
+        with self.assertRaises(PosError):
+            service.add_activity(self.c, self.pt, "特賣會", 100)                  # 鎖定後不能加
+        service.complete(self.c, self.pt, "現金", 3000, True)
+        play = self.c.execute("select barcode from products where name = '暢打 單時段（每人）'").fetchone()[0]
+        self.sell(self.pt, play)
+        service.add_activity(self.c, self.pt, "特賣會", 8500)
+        tx_id = service.cart_view(self.c, self.pt)["tx"]["id"]
+        service.lock(self.c, self.pt)
+        service.complete(self.c, self.pt, "轉帳", None, True)
+        s = service.day_view(self.c)["summary"]
+        self.assertEqual((s["activity"], s["event"], s["other_total"], s["court_general"]), (11500, 100, 11600, 0))
+        self.assertEqual((s["cash_in"], s["noncash_tx"], s["expected"]), (3100, 8500, 8100))
+        self.assertEqual(s["reconcile"], s["actual"])
+        payload = lambda: json.loads(self.c.execute("select payload from outbox where kind = 'day'").fetchone()[0])
+        self.assertEqual(payload()["day"]["other_note"], "陀螺比賽 3000、特賣會 8500")
+        self.assertEqual(self.c.execute("select count(*) from op_log where type = '活動費'").fetchone()[0], 2)
+        service.void(self.c, self.boss, tx_id, "客人取消")
+        s = service.day_view(self.c)["summary"]
+        self.assertEqual((s["activity"], s["other_total"]), (3000, 3100))
+        self.assertEqual(payload()["day"]["other_note"], "陀螺比賽 3000")
+
     def test_stringing_and_free_play(self):
         bg65 = self.c.execute("select barcode from products where name = '穿線 BG65'").fetchone()[0]
         play = self.c.execute("select barcode from products where name = '暢打 單時段（每人）'").fetchone()[0]

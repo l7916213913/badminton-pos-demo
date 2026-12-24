@@ -68,7 +68,8 @@
       <section class="card"><h2>其他收入與存銀行</h2>
         <div class="kv">
           <span>暢打（刷條碼，自動）</span><span class="num">${money(v.summary.event)}</span>
-          <label for="other">活動／其他收入（手填，不含暢打）</label><input id="other" data-field="other" inputmode="numeric" size="8" value="${d.other}" ${edit}>
+          <span>活動費（結帳頁收的，自動）</span><span class="num">${money(v.summary.activity)}</span>
+          <label for="other">活動／其他收入（手填，不含暢打、結帳頁收的活動費）</label><input id="other" data-field="other" inputmode="numeric" size="8" value="${d.other}" ${edit}>
           <label for="other_note">活動備註</label><input id="other_note" data-field="other_note" size="12" value="${esc(d.other_note)}" ${edit}>
           <label for="claw">娃娃機收零錢</label><input id="claw" data-field="claw" inputmode="numeric" size="8" value="${d.claw}" ${edit}>
           <label for="bank">今日存銀行</label><input id="bank" data-field="bank" inputmode="numeric" size="8" value="${d.bank}" ${edit}>
@@ -179,7 +180,7 @@
       <span>實點現金${!h ? '' : !h.late.ready ? '（晚班還沒點鈔）' : hidden ? '（晚班）' : `（晚班抽屜 ${money(h.late.counted)} ＋ 早班收走 ${money(h.taken)}）`}</span><span class="v">${money(s.counted)}</span>
       <span class="em">現金差額${hidden ? '（晚班）' : ''}</span><span class="v em" style="color:${s.diff === 0 ? 'var(--ok)' : 'var(--warn)'}">${money(s.diff)}</span></div>
       <p class="small" style="margin:10px 0 0;color:${ok ? 'var(--ok)' : 'var(--warn)'}">對帳檢查：使用營收 ${money(s.usage)} − 方案使用 ${money(s.plan_use)} − 投幣機娃娃機 ${money(s.machine)} ＋ 方案預收 ${money(s.plan)} ＋ 代收 ${money(s.agency)} ＋ 應付教練 ${money(s.stringer)} ＋ 停車代收 ${money(s.parking)} ＝ ${money(s.reconcile)}，${ok ? '等於' : '不等於'}實際收款 ${money(s.actual)}${ok ? ' ✓' : '，請檢查'}</p>`;
-    const cols = [['場租一般', s.court_general], ['方案使用', s.plan_use], ['投幣機', s.coin], ['飲料食品', s.drink], ['商品', s.goods], ['活動其他（含暢打）', s.other_total], ['娃娃機', s.claw],
+    const cols = [['場租一般', s.court_general], ['方案使用', s.plan_use], ['投幣機', s.coin], ['飲料食品', s.drink], ['商品', s.goods], ['活動其他（含暢打、活動費）', s.other_total], ['娃娃機', s.claw],
       ['議價折抵', -s.manual], ['改價折讓', -s.override_discount], ['組合折扣', -(s.bundle || 0)], ['使用營收', s.usage], ['方案預收', s.plan], ['代收', s.agency],
       ['停車代收', s.parking], ['應付教練', s.stringer], ['支出', s.expenses], ['實際收款', s.actual], ['存銀行', s.bank], [hidden ? '現金差額（晚班）' : '現金差額', s.diff]];
     document.getElementById('rowTable').innerHTML = `<table><thead><tr>${cols.map(c => `<th class="r">${c[0]}</th>`).join('')}</tr></thead><tbody><tr>${cols.map(c => `<td class="r num">${money(c[1])}</td>`).join('')}</tr></tbody></table>`;

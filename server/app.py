@@ -78,6 +78,7 @@ def route(method, path, staff, body, query, token):
         result = None
         if act == "scan": result = {"added": s.add_product(c, staff, barcode=body.get("barcode"))}
         elif act == "add": result = {"added": s.add_product(c, staff, product_id=_int(body.get("product_id")))}
+        elif act == "activity": result = {"added": s.add_activity(c, staff, body.get("name"), _int(body.get("amount")))}
         elif act == "qty": s.change_qty(c, staff, _int(body.get("line_id")), 1 if body.get("delta") == 1 else -1)
         elif act == "setqty": s.set_qty(c, staff, _int(body.get("line_id")), _int(body.get("qty")))
         elif act == "price": s.set_line_price(c, staff, _int(body.get("line_id")), _int(body.get("price")) if body.get("price") is not None else None, body.get("reason"))

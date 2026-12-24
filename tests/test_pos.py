@@ -130,6 +130,48 @@ class FlowTest(FlowBase):
         finally:
             sheet_sync.call_sheet = real
 
+    def test_late_write_from_timed_out_request_is_corrected(self):
+        """2026-12-24 館方：Sheet 日結停在 180，實際 230。逾時的舊請求在 Google 端晚到，蓋掉新的 → 時間到再送一次最新內容。"""
+        with db.tx(self.c):
+            for k, v in (("sheet_endpoint", "https://script.google.com/x"), ("sheet_token", "t"), ("sheet_url", "https://docs.google.com/spreadsheets/d/x")):
+                service.set_setting(self.c, k, v)
+        lock, real_call, real_time = threading.Lock(), sheet_sync.call_sheet, sheet_sync.time.time
+        sheet, late, now = {}, [], [1000.0]
+
+        def write(body):
+            if body["action"] == "upsertDay":
+                sheet["drink"] = body["data"]["summary"]["drink"]
+
+        def ok(ep, body, timeout=30):
+            write(body)
+            return {"ok": True}
+
+        def slow(ep, body, timeout=30):
+            if body["action"] != "upsertDay":
+                return {"ok": True}
+            late.append(body)                                              # Google 收到了，但還沒寫就逾時
+            raise TimeoutError("逾時")
+        try:
+            sheet_sync.time.time = lambda: now[0]
+            self.sell(self.pt, "20000010")
+            sheet_sync.call_sheet = slow
+            sheet_sync.flush(self.c, lock)
+            self.sell(self.pt, "20000010")
+            sheet_sync.call_sheet = ok
+            sheet_sync.flush(self.c, lock)
+            self.assertEqual(sheet["drink"], 40)
+            write(late[0])
+            self.assertEqual(sheet["drink"], 20)                           # 舊的晚到，蓋掉新的
+            now[0] += 60
+            self.assertEqual(sheet_sync.flush(self.c, lock), 0)            # 還沒到時間，不重送
+            now[0] += sheet_sync.RECHECK_AFTER
+            self.assertEqual(sheet_sync.flush(self.c, lock), 1)
+            self.assertEqual(sheet["drink"], 40)
+            now[0] += sheet_sync.RECHECK_AFTER * 2
+            self.assertEqual(sheet_sync.flush(self.c, lock), 0)            # 只補送一次，不會一直送
+        finally:
+            sheet_sync.call_sheet, sheet_sync.time.time = real_call, real_time
+
     def test_promotion_percent_and_category_created(self):
         with self.assertRaises(PosError):
             service.create_promotion(self.c, self.pt, {})                  # 工讀生不能設折扣
